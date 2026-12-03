@@ -29,6 +29,7 @@ Volumes: `sqlite_data` (banco), `caddy_data`/`caddy_config` (só standalone) e, 
 | Script | Uso |
 | --- | --- |
 | `./scripts/deploy-compose.sh [--check] [--skip-build]` | Valida o `.env`, constrói, sobe na ordem certa e confere os health checks e o HTTPS do domínio |
+| `./scripts/build-dist.sh [--out DIR] [--with-base-images]` | Na máquina de build: gera em `./dist` o pacote de produção com as imagens prontas ([Deploy por pacote](#deploy-por-pacote-dist)) |
 | `./scripts/install-host-caddy.sh [--print]` | Gera `/etc/caddy/sites/intergado.caddy` do `.env`, valida e recarrega o Caddy do host |
 
 ## Requisitos do servidor
@@ -172,6 +173,51 @@ Depois, no navegador:
 3. Confira o painel, as telas **Usuários** e **Integrações** e o Swagger (`/swagger-ui/index.html` e `/q/swagger-ui`).
 
 Se o e-mail não chegar, procure `Resend` em `docker compose logs purchases-api`.
+
+## Deploy por pacote (`dist`)
+
+Alternativa ao clone do Git: as imagens são construídas na sua máquina e o servidor recebe só o necessário para rodar. O servidor não precisa do código-fonte, de Maven, de Node nem de memória para o build; precisa de Docker com Compose e, para o HTTPS, do Caddy do host (seção 1.1).
+
+Na máquina de build, dentro de `app/` e com tudo commitado:
+
+```bash
+./scripts/build-dist.sh                       # gera ./dist
+./scripts/build-dist.sh --with-base-images    # inclui Caddy, Evolution, Postgres e Redis, para servidor sem Docker Hub
+```
+
+O pacote leva o nome da versão (`<data do commit>-<hash>`, no arquivo `VERSION`) e contém:
+
+| Item | Conteúdo |
+| --- | --- |
+| `images/intergado-<versão>.tar.gz` | Imagens `intergado/purchases-api`, `intergado/analytics-api` e `intergado/web`, com a tag da versão |
+| `images/base.tar.gz` | Só com `--with-base-images`: imagens de terceiros |
+| `compose.yaml` | O mesmo do projeto, com `image:` no lugar de `build:` |
+| `compose.evolution.yaml`, `.env.example`, `caddy/` | Iguais aos do projeto |
+| `scripts/deploy-compose.sh`, `scripts/install-host-caddy.sh` | Os mesmos scripts; o deploy reconhece o pacote pelo `VERSION` e carrega as imagens em vez de construir |
+| `docs/`, `LEIA-ME.md` | Este guia e o resumo da instalação |
+| `SHA256SUMS` | Somas de verificação; o deploy confere as imagens antes de carregar |
+
+Primeira instalação:
+
+```bash
+rsync -a --info=progress2 dist/ usuario@servidor:intergado/
+ssh usuario@servidor
+cd intergado
+cp .env.example .env && chmod 600 .env   # ajuste como na seção 3
+./scripts/deploy-compose.sh
+./scripts/install-host-caddy.sh
+```
+
+Atualização (faça antes o backup do banco):
+
+```bash
+rsync -a --delete --exclude .env --exclude backups --info=progress2 dist/ usuario@servidor:intergado/
+ssh usuario@servidor 'cd intergado && ./scripts/deploy-compose.sh'
+```
+
+O `--delete` tira do servidor as imagens do pacote anterior; o `.env` e os backups ficam. As imagens já carregadas continuam no Docker com a tag antiga: para voltar de versão, copie o pacote anterior do mesmo jeito e rode o deploy. Para liberar espaço, `docker image ls 'intergado/*'` e `docker image rm` nas versões que não quer mais.
+
+Um servidor que hoje usa o clone do Git passa para o pacote sem perder dados, desde que o `.env` copiado mantenha o mesmo `COMPOSE_PROJECT_NAME`: os volumes são achados pelo nome, não pela pasta. Use uma pasta nova, copie o `app/.env` do clone para ela e rode o deploy de lá.
 
 ## Atualizar a versão
 

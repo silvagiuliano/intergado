@@ -4,17 +4,24 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# Pacote gerado por scripts/build-dist.sh: imagens prontas em images/, sem código-fonte.
+bundle=false
+[[ -f VERSION && -d images && ! -d services ]] && bundle=true
+
 usage() {
   cat <<'EOF'
 Uso: ./scripts/deploy-compose.sh [--check] [--skip-build]
 
   --check       Valida pré-requisitos e configuração sem alterar containers.
-  --skip-build  Usa as imagens locais existentes.
+  --skip-build  Usa as imagens locais existentes (no pacote: não recarrega images/).
 
 O deploy usa o perfil padrão do Docker Compose e preserva volumes.
 Borda: Caddy geral do host (padrão; site em /etc/caddy/sites/intergado.caddy, gerado por
 ./scripts/install-host-caddy.sh) ou o Caddy do projeto com COMPOSE_PROFILES=standalone.
 Evolution API: COMPOSE_FILE=compose.yaml:compose.evolution.yaml no .env.
+
+No código-fonte, constrói as imagens. No pacote de ./scripts/build-dist.sh (arquivo
+VERSION e pasta images/), confere o SHA256SUMS e carrega as imagens com docker load.
 EOF
 }
 
@@ -77,7 +84,9 @@ if [[ "$edge" == host ]]; then
 fi
 
 # Arquivos montados pelo Compose: se faltarem, o Docker cria uma pasta no lugar e o serviço falha.
-for path in compose.yaml web/nginx.conf ${caddyfile:+"$caddyfile"}; do
+required=(compose.yaml)
+"$bundle" || required+=(web/nginx.conf)
+for path in "${required[@]}" ${caddyfile:+"$caddyfile"}; do
   [[ -f "$path" && -s "$path" ]] || fail "arquivo necessário ausente ou vazio: $path"
 done
 docker compose config --quiet || fail "configuração Compose inválida"
@@ -115,6 +124,14 @@ else
     fi
   fi
   log "Pré-requisitos, .env e configuração Compose validados (Caddy do host; domínio: $caddy_domain)"
+fi
+
+if "$bundle"; then
+  shopt -s nullglob
+  image_files=(images/*.tar.gz)
+  shopt -u nullglob
+  (( ${#image_files[@]} )) || fail "pacote sem imagens em images/; gere de novo com ./scripts/build-dist.sh"
+  log "Pacote $(<VERSION) com ${#image_files[@]} arquivo(s) de imagem"
 fi
 
 if "$check_only"; then
@@ -178,7 +195,26 @@ published_port() {
   printf '%s\n' "${address##*:}"
 }
 
-if "$build_images"; then
+if "$bundle"; then
+  if "$build_images"; then
+    if command -v sha256sum >/dev/null 2>&1 && [[ -f SHA256SUMS ]]; then
+      log "Conferindo as imagens com o SHA256SUMS"
+      grep '  images/' SHA256SUMS | sha256sum -c --quiet - \
+        || fail "imagens diferentes do SHA256SUMS (cópia incompleta?); copie o pacote de novo"
+    fi
+    for file in "${image_files[@]}"; do
+      log "Carregando $file"
+      docker load -q -i "$file" >/dev/null
+    done
+  else
+    log "Carga ignorada; usando imagens já carregadas"
+  fi
+  # As imagens da aplicação não estão em registro: sem elas o Compose tentaria baixar e falharia.
+  while read -r image; do
+    docker image inspect "$image" >/dev/null 2>&1 \
+      || fail "imagem $image ausente; rode sem --skip-build para carregar images/"
+  done < <(docker compose config --images | grep '^intergado/')
+elif "$build_images"; then
   log "Construindo imagens com paralelismo 1"
   docker compose --parallel 1 build purchases-api analytics-api web
 else
