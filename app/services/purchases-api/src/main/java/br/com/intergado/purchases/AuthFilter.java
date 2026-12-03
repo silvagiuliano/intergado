@@ -27,7 +27,8 @@ public class AuthFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI().substring(request.getContextPath().length());
-        return !path.startsWith("/api/") || PUBLIC.contains(path);
+        // /api/ingest is called by the connectors, with their own token (IngestController), never with a session.
+        return !path.startsWith("/api/") || PUBLIC.contains(path) || path.equals("/api/ingest") || path.startsWith("/api/ingest/");
     }
 
     @Override

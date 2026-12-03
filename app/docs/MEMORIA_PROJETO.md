@@ -113,6 +113,10 @@ Regras: código de 6 dígitos válido por `AUTH_CODE_MINUTES` (10), no máximo 5
 
 Chave `(integration, name)`, `value`, `updated_at` e `updated_by` (e-mail da sessão). Só guarda valores alterados na tela; ao salvar um campo vazio, a linha é apagada e volta a valer o `.env`. Os campos possíveis são definidos em `IntegrationSettings.DEFINITIONS`; para um novo integrador, acrescente uma definição ali.
 
+### Entrada de mensagens: `authorized_chats`, `message_events`, `attachments`
+
+Etapa 1 do [plano do Fluxo 1](PLANO_FLUXO_PAGAMENTO.md). `authorized_chats` (chave `connector`, `chat_id`) lista as conversas cuja captura foi autorizada; conversas são desativadas, não apagadas. `message_events` guarda um registro por evento recebido (`NEW`, `EDIT`, `DELETE`) e nunca o altera: conector, conta, conversa, ID externo, remetente, autor original, encaminhamento, mensagem citada, data da mensagem, da captura e do recebimento, texto e o JSON bruto (até 256 KB). `dedupe_key` define a reentrega: o `eventId` do conector quando houver; senão um `NEW` e um `DELETE` por ID externo e um `EDIT` por texto distinto. `attachments` guarda a referência do anexo no conector e começa `PENDING`. O download dos anexos e a transcrição ainda não existem.
+
 ## 5. APIs e Swagger
 
 | Método | Rota | Serviço | Finalidade |
@@ -127,6 +131,9 @@ Chave `(integration, name)`, `value`, `updated_at` e `updated_by` (e-mail da ses
 | `GET` | `/api/integrations` | Spring Boot | Configuração das integrações. |
 | `PUT` | `/api/integrations/{chave}` | Spring Boot | Salvar campos de uma integração. |
 | `GET`, `POST` | `/api/integrations/evolution/{connection,connect,groups,logout,test}` | Spring Boot | Estado, pareamento, grupos, desconexão e teste do WhatsApp. |
+| `POST` | `/api/ingest/messages` | Spring Boot | Entrada de mensagens dos conectores, com `Authorization: Bearer INGEST_TOKEN` (sem sessão). `201` gravada, `200` reentrega (mesmo `id`), `202` conversa não autorizada (nada gravado). |
+| `GET` | `/api/messages` | Spring Boot | Mensagens gravadas, com anexos e nome da conversa; filtros `chatId` e `limit` (1 a 500) (`OPERADOR`). |
+| `GET`, `POST` | `/api/integrations/ingest-chats` | Spring Boot | Conversas autorizadas para captura; o `POST` cria ou altera `{ connector, chatId, name, active }` (`ADMIN`). |
 | `GET` | `/api/farms` | Spring Boot | Listar fazendas. |
 | `GET` | `/api/farms/{id}` | Spring Boot | Consultar fazenda. |
 | `POST` | `/api/farms` | Spring Boot | Cadastrar fazenda e saldos. |
@@ -138,7 +145,7 @@ Chave `(integration, name)`, `value`, `updated_at` e `updated_by` (e-mail da ses
 | `PUT` | `/api/purchases/{id}/status` | Spring Boot | Alterar status. |
 | `GET` | `/api/analytics/overview` | Quarkus | Consultar indicadores agregados. |
 
-Todas as rotas `/api/*`, exceto as três públicas de login, respondem `401` sem sessão válida e `403` sem o perfil exigido: leituras para todos; `POST`/`PUT` em compras e fazendas a partir de `OPERADOR`; `/api/users` e `/api/integrations` (inclusive leitura) só `ADMIN`; outras escritas, `ADMIN` por padrão. O Quarkus só tem leitura e exige apenas sessão ativa. O Swagger, o OpenAPI e os health checks continuam públicos; as chamadas feitas pelo Swagger usam o cookie do navegador, então é preciso entrar no painel antes.
+Todas as rotas `/api/*`, exceto as três públicas de login, respondem `401` sem sessão válida e `403` sem o perfil exigido: leituras para todos; `POST`/`PUT` em compras e fazendas a partir de `OPERADOR`; `/api/users` e `/api/integrations` (inclusive leitura) só `ADMIN`; `/api/messages` (inclusive leitura) a partir de `OPERADOR`, por conter dados pessoais; `/api/ingest/*` fica fora da sessão e exige o `INGEST_TOKEN`; outras escritas, `ADMIN` por padrão. O Quarkus só tem leitura e exige apenas sessão ativa. O Swagger, o OpenAPI e os health checks continuam públicos; as chamadas feitas pelo Swagger usam o cookie do navegador, então é preciso entrar no painel antes.
 
 Com as portas padrão, o Swagger de cadastros e compras fica em `http://localhost:5173/swagger-ui/index.html` no desenvolvimento ou `http://localhost:3000/swagger-ui/index.html` no Docker. O Swagger de indicadores fica nos mesmos hosts em `/q/swagger-ui`. Os contratos OpenAPI estão em `/v3/api-docs` e `/q/openapi`, respectivamente. As APIs Java também expõem `/actuator/health` e `/q/health/ready` em suas portas internas.
 
@@ -197,6 +204,7 @@ Abra `http://localhost:5173` ou `http://IP_DA_MAQUINA:5173`. Os scripts Java lee
 | `COMPOSE_FILE` | `compose.yaml` | `compose.yaml:compose.evolution.yaml` inclui o Evolution em todos os comandos e no deploy. |
 | `EVOLUTION_*`, `WHATSAPP_*` | ver [EVOLUTION_API.md](EVOLUTION_API.md#variáveis) | Evolution API e WhatsApp; parte delas também editável na tela Integrações. |
 | `TELEGRAM_*` | ver [TELEGRAM.md](TELEGRAM.md#variáveis) | Bot do Telegram; `TELEGRAM_CHATS`, `TELEGRAM_ENABLED` e `TELEGRAM_NOTIFY_STATUSES` também editáveis na tela. |
+| `INGEST_TOKEN` | vazio | Token dos conectores em `/api/ingest/*`. Vazio ou com menos de 24 caracteres: entrada desativada (`503`). |
 
 ### Docker Compose
 
@@ -239,7 +247,7 @@ O login foi verificado em 30/10/2026 com os JARs compilados e um SQLite temporá
 3. **Dashboards rurais reais:** histórico de movimentos, manejo, ração e insumos só devem ser publicados após as regras de negócio e qualidade de dados acima.
 4. **Interface de administração:** compras e fazendas são cadastradas e editadas no painel. Não há exclusão (nem pela API) nem histórico de alterações; a compra continua ligada à fazenda pelo nome.
 5. **Operação para múltiplos usuários:** login por e-mail, HTTPS (Caddy), cadastro de usuários e perfis existem. Faltam limite de pedidos por IP, histórico completo de alterações de usuários (só o último `updated_by` fica gravado), perfis por fazenda, backup, migrações de schema e testes de integração; avaliar PostgreSQL quando a demonstração evoluir para uso compartilhado.
-6. **Integrações propostas:** o WhatsApp tem só a Fase 1 (envio de teste via Evolution API). Recebimento de mensagens, IA, OpenSearch, fornecedores e Realtec constam da documentação de oportunidades, mas não estão implementados.
+6. **Integrações propostas:** o WhatsApp tem o envio de teste via Evolution API e, desde 02/12/2026, a rota genérica de entrada de mensagens (`/api/ingest/messages`, etapa 1); faltam o adaptador do webhook do Evolution com download de anexos, os casos de pagamento, decisões, revisões, alçadas, a pergunta pelo WhatsApp, o sinal de duplicidade, a execução financeira, a importação de exportações e o teste com WhatsApp pareado; o restante está em [PLANO_FLUXO_PAGAMENTO.md](PLANO_FLUXO_PAGAMENTO.md). IA, OpenSearch, fornecedores e Realtec constam da documentação de oportunidades, mas não estão implementados.
 7. **Tela Integrações:** restrita a `ADMIN`; falta histórico de alterações (só o último `updated_by` fica gravado).
 
 As dúvidas de negócio que bloqueiam indicadores mais fortes estão listadas no fim de [AVALIACAO_PLANILHAS_DASHBOARDS.md](AVALIACAO_PLANILHAS_DASHBOARDS.md): confirmação de eventos realizados, definição do rendimento da ração, significado das diferenças de saldos, unidades dos produtos e identificadores oficiais de pastos/módulos.
@@ -259,5 +267,6 @@ As dúvidas de negócio que bloqueiam indicadores mais fortes estão listadas no
 11. Adotar o padrão de borda do projeto `jev` (02/11/2026): Caddy geral do host com um arquivo por projeto em `/etc/caddy/sites/`, gerado do `.env` por `scripts/install-host-caddy.sh`; Nginx só em `127.0.0.1:WEB_PORT` (com `GET /health`); Caddy do projeto no profile `standalone` com `caddy/Caddyfile` e `caddy/Caddyfile.local`; `scripts/deploy-compose.sh` no lugar do `docker compose up` manual. As variáveis `CADDY_SITE_ADDRESS`, `CADDY_TLS` e `CADDY_LISTEN_HOST` saíram; os serviços ganharam `restart: unless-stopped`.
 12. Cadastro de usuários e perfis (02/11/2026): tela **Usuários** e `/api/users`, perfis `LEITOR`/`OPERADOR`/`ADMIN` verificados por rota no `AuthFilter`. `AUTH_ADMIN_EMAILS` (antes `AUTH_ALLOWED_EMAILS`, ainda aceito) deixa de sincronizar a lista: só cria os administradores iniciais e os recupera se não houver administrador ativo. Usuários são desativados, não apagados.
 13. Cadastro e edição de fazendas e edição completa de compras no painel (03/11/2026), para `OPERADOR` e `ADMIN`, com as rotas já existentes. A fazenda da compra passa a ser escolhida da lista cadastrada. O `FarmController` devolve `{ error }` nos `ResponseStatusException` (409 de nome repetido, 404) para a tela mostrar o motivo.
+14. Entrada de mensagens independente do conector (02/12/2026), etapa 1 do [plano do Fluxo 1](PLANO_FLUXO_PAGAMENTO.md): a especificação cita o WACLI e o app usa o Evolution, então cada conector terá um adaptador para `POST /api/ingest/messages`. A rota usa token próprio (`INGEST_TOKEN`), grava só conversas autorizadas, guarda o evento antes de qualquer interpretação e trata a reentrega pelo `dedupe_key`.
 
 Este arquivo é um retrato do projeto, não uma fonte alternativa de dados operacionais. Ao alterar APIs, modelo, configuração ou importação, atualize também esta memória, o [README](../README.md), o [roteiro](ROTEIRO_AVALIACAO_APP.md) e os diagramas afetados.

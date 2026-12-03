@@ -36,6 +36,8 @@ public enum Role {
     public static Role required(String method, String path) {
         if (path.equals("/api/auth") || path.startsWith("/api/auth/")) return LEITOR;
         if (under(path, "/api/users") || under(path, "/api/integrations")) return ADMIN;
+        // Stored WhatsApp messages carry personal data: not open to LEITOR, not even for reading.
+        if (under(path, "/api/messages")) return OPERADOR;
         boolean read = method.equals("GET") || method.equals("HEAD") || method.equals("OPTIONS");
         if (read) return LEITOR;
         if (under(path, "/api/purchases") || under(path, "/api/farms")) return OPERADOR;

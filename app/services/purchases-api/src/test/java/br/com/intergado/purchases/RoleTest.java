@@ -46,4 +46,11 @@ class RoleTest {
         assertEquals(Role.OPERADOR, Role.parse(" operador "));
         assertThrows(IllegalArgumentException.class, () -> Role.parse("ROOT"));
     }
+
+    @Test
+    void storedMessagesNeedOperatorEvenForReads() {
+        assertEquals(Role.OPERADOR, Role.required("GET", "/api/messages"));
+        assertEquals(Role.OPERADOR, Role.required("GET", "/api/messages/3"));
+        assertEquals(Role.ADMIN, Role.required("POST", "/api/integrations/ingest-chats"));
+    }
 }

@@ -20,7 +20,7 @@ Para publicar em um servidor com HTTPS, siga o [guia de deploy](docs/DEPLOY.md).
 | `sqlite_data` | Arquivo SQLite em volume Docker | Persistência compartilhada entre os serviços |
 | Caddy | Caddy geral do host (ou o serviço `caddy` do profile `standalone`) | HTTPS na frente do Nginx, com certificado automático e redirecionamento de HTTP |
 
-O Nginx encaminha `/api/auth`, `/api/users`, `/api/integrations`, `/api/farms` e `/api/purchases` ao Spring Boot e `/api/analytics` ao Quarkus. Os serviços Java usam o mesmo arquivo; o Spring Boot cria as tabelas e os dados de demonstração antes de o Quarkus iniciar. Não é necessário instalar ou executar um servidor de banco de dados. Os dados iniciais são **apenas exemplos**, identificados no banco e no painel.
+O Nginx encaminha `/api/auth`, `/api/users`, `/api/integrations`, `/api/farms`, `/api/purchases`, `/api/messages` e `/api/ingest` ao Spring Boot e `/api/analytics` ao Quarkus. Os serviços Java usam o mesmo arquivo; o Spring Boot cria as tabelas e os dados de demonstração antes de o Quarkus iniciar. Não é necessário instalar ou executar um servidor de banco de dados. Os dados iniciais são **apenas exemplos**, identificados no banco e no painel.
 
 O bloco **Fazendas** consulta `GET /api/farms`. A base nova contém Santa Cruz, Ilha Verde, Novo Mundo e Campo Verde, com o último saldo datado e o saldo Adepará de cada aba de `docs/planilhas/01_Controle_gado.xlsx`. Os registros iniciais são de 2021. Operadores e administradores cadastram e editam fazendas no próprio painel (**Nova fazenda** e **Editar** nos cartões) ou pela API. Ainda não há importação automática de todas as linhas das planilhas. As compras demonstrativas são independentes desses saldos. Em bases SQLite antigas, exemplos com a fazenda fictícia `Boa Vista` permanecem intactos; novas bases usam os nomes das quatro fazendas nos exemplos.
 
@@ -144,7 +144,7 @@ Os scripts criam `data/` e leem `.env` da raiz. Você pode alterar os endereços
 | `ANALYTICS_API_PORT` | `8081` | Porta do Quarkus em dev |
 | `WEB_PORT` | `3000` | Porta do site em Docker Compose |
 
-O Vite redireciona `/api/auth`, `/api/users`, `/api/integrations`, `/api/farms`, `/api/purchases` e `/api/analytics` para as portas configuradas. Se as APIs estiverem em outra máquina, defina também `PURCHASES_API_URL` e `ANALYTICS_API_URL` em `.env`. Para acessar pela rede, abra `http://IP_DA_MAQUINA:5173`. Ambos os serviços Java usam `data/intergado.db` por padrão, relativo à raiz do projeto. Em Docker, o arquivo fica no volume `sqlite_data`.
+O Vite redireciona `/api/auth`, `/api/users`, `/api/integrations`, `/api/farms`, `/api/purchases`, `/api/messages`, `/api/ingest` e `/api/analytics` para as portas configuradas. Se as APIs estiverem em outra máquina, defina também `PURCHASES_API_URL` e `ANALYTICS_API_URL` em `.env`. Para acessar pela rede, abra `http://IP_DA_MAQUINA:5173`. Ambos os serviços Java usam `data/intergado.db` por padrão, relativo à raiz do projeto. Em Docker, o arquivo fica no volume `sqlite_data`.
 
 Se o painel mostrar **“Serviços indisponíveis”**, confirme que os dois serviços estão ativos: `curl http://127.0.0.1:8080/actuator/health` e `curl http://127.0.0.1:8081/q/health/ready` (ajuste as portas se as alterou).
 
@@ -163,6 +163,9 @@ O Quarkus exige Maven 3.9 ou superior. `./dev-quarkus.sh` usa o Maven Wrapper do
 | POST | `/api/purchases` | Cria uma solicitação com `title`, `farm`, `category`, `requester`, `supplier` opcional e `amount` |
 | PUT | `/api/purchases/{id}` | Edita todos os campos de entrada da solicitação |
 | PUT | `/api/purchases/{id}/status` | Atualiza com `{ "status": "QUOTING" }` |
+| POST | `/api/ingest/messages` | Entrada de mensagens dos conectores, com `Authorization: Bearer INGEST_TOKEN`; só conversas autorizadas são gravadas |
+| GET | `/api/messages` | Mensagens gravadas (`OPERADOR`) |
+| GET/POST | `/api/integrations/ingest-chats` | Conversas autorizadas para captura (`ADMIN`) |
 | GET | `/api/farms` | Lista fazendas e seus saldos datados |
 | GET | `/api/farms/{id}` | Detalhe de uma fazenda |
 | POST | `/api/farms` | Cadastra fazenda, data, saldos e fontes |

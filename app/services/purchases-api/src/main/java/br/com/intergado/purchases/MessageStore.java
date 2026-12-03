@@ -1,0 +1,163 @@
+package br.com.intergado.purchases;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Stores message events from the connectors before any interpretation.
+ * Only chats in authorized_chats are stored; a technical redelivery returns the existing record.
+ */
+@Service
+public class MessageStore {
+    /** Same text format as strftime('%Y-%m-%dT%H:%M:%fZ'), so dates sort as strings. */
+    static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
+
+    public enum EventType { NEW, EDIT, DELETE }
+    public enum AttachmentKind { IMAGE, AUDIO, VIDEO, DOCUMENT, STICKER, OTHER }
+    public enum Outcome { STORED, DUPLICATE, IGNORED_CHAT }
+
+    public record AttachmentIn(AttachmentKind kind, String mimeType, String fileName, Long sizeBytes,
+                               String mediaRef, String sha256) {}
+
+    /** eventId is optional: when the connector has a per-event id, it decides what counts as a redelivery. */
+    public record MessageIn(String connector, String account, String chatId, String externalId, String eventId,
+                            EventType eventType, String sender, String senderName, String originalAuthor,
+                            boolean forwarded, String quotedExternalId, Instant messageAt, Instant capturedAt,
+                            String text, List<AttachmentIn> attachments, String rawJson) {}
+
+    public record Result(Long id, Outcome outcome) {}
+
+    public record Attachment(long id, int position, String kind, String mimeType, String fileName, Long sizeBytes,
+                             String sha256, String status, String error, String transcription) {}
+
+    public record MessageEvent(long id, String connector, String account, String chatId, String chatName, String externalId,
+                               String eventType, String sender, String senderName, String originalAuthor,
+                               boolean forwarded, String quotedExternalId, String messageAt, String capturedAt,
+                               String receivedAt, String text, List<Attachment> attachments) {}
+
+    public record Chat(String connector, String chatId, String name, boolean active, String updatedAt, String updatedBy) {}
+
+    private final JdbcTemplate jdbc;
+
+    public MessageStore(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    @Transactional
+    public Result ingest(MessageIn in) {
+        if (!authorized(in.connector(), in.chatId())) return new Result(null, Outcome.IGNORED_CHAT);
+        EventType type = in.eventType() == null ? EventType.NEW : in.eventType();
+        String key = dedupeKey(in.eventId(), type, in.text());
+        Instant captured = in.capturedAt() == null ? Instant.now() : in.capturedAt();
+        List<Long> inserted = jdbc.queryForList("""
+            INSERT INTO message_events (connector, account, chat_id, external_id, event_type, dedupe_key, sender,
+              sender_name, original_author, forwarded, quoted_external_id, message_at, captured_at, text, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (connector, account, chat_id, external_id, dedupe_key) DO NOTHING
+            RETURNING id
+            """, Long.class, in.connector(), in.account(), in.chatId(), in.externalId(), type.name(), key,
+            in.sender(), blank(in.senderName()), blank(in.originalAuthor()), in.forwarded() ? 1 : 0,
+            blank(in.quotedExternalId()), TIMESTAMP.format(in.messageAt()), TIMESTAMP.format(captured),
+            in.text(), in.rawJson());
+        if (inserted.isEmpty()) {
+            Long existing = jdbc.queryForObject("""
+                SELECT id FROM message_events
+                WHERE connector = ? AND account = ? AND chat_id = ? AND external_id = ? AND dedupe_key = ?
+                """, Long.class, in.connector(), in.account(), in.chatId(), in.externalId(), key);
+            return new Result(existing, Outcome.DUPLICATE);
+        }
+        long id = inserted.get(0);
+        List<AttachmentIn> attachments = in.attachments() == null ? List.of() : in.attachments();
+        for (int position = 0; position < attachments.size(); position++) {
+            AttachmentIn a = attachments.get(position);
+            jdbc.update("""
+                INSERT INTO attachments (message_event_id, position, kind, mime_type, file_name, size_bytes, media_ref, sha256)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, position, (a.kind() == null ? AttachmentKind.OTHER : a.kind()).name(), blank(a.mimeType()),
+                blank(a.fileName()), a.sizeBytes(), blank(a.mediaRef()), blank(a.sha256()));
+        }
+        return new Result(id, Outcome.STORED);
+    }
+
+    /**
+     * A new message and its deletion happen once per external id. Edits are kept one per distinct text,
+     * so a redelivered edit is recognized and a second, different edit is stored.
+     */
+    static String dedupeKey(String eventId, EventType type, String text) {
+        if (eventId != null && !eventId.isBlank()) return "id:" + eventId.trim();
+        if (type == EventType.EDIT) return "EDIT:" + AuthController.sha256(text == null ? "" : text);
+        return type.name();
+    }
+
+    public boolean authorized(String connector, String chatId) {
+        Integer found = jdbc.queryForObject("SELECT count(*) FROM authorized_chats WHERE connector = ? AND chat_id = ? AND active = 1",
+            Integer.class, connector, chatId);
+        return found != null && found > 0;
+    }
+
+    /** Newest first, optionally filtered by chat. */
+    public List<MessageEvent> list(String chatId, int limit) {
+        if (chatId == null || chatId.isBlank()) return query("ORDER BY e.message_at DESC, e.id DESC LIMIT ?", limit);
+        return query("WHERE e.chat_id = ? ORDER BY e.message_at DESC, e.id DESC LIMIT ?", chatId, limit);
+    }
+
+    private List<MessageEvent> query(String clauses, Object... params) {
+        List<MessageEvent> events = jdbc.query("""
+            SELECT e.*, c.name AS chat_name FROM message_events e
+            LEFT JOIN authorized_chats c ON c.connector = e.connector AND c.chat_id = e.chat_id
+            """ + clauses, this::mapEvent, params);
+        if (events.isEmpty()) return events;
+        String ids = events.stream().map(e -> String.valueOf(e.id())).collect(Collectors.joining(","));
+        Map<Long, List<Attachment>> byEvent = jdbc.query(
+            "SELECT * FROM attachments WHERE message_event_id IN (" + ids + ") ORDER BY message_event_id, position",
+            (rs, row) -> Map.entry(rs.getLong("message_event_id"), mapAttachment(rs)))
+            .stream().collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toList())));
+        return events.stream().map(e -> new MessageEvent(e.id(), e.connector(), e.account(), e.chatId(), e.chatName(), e.externalId(),
+            e.eventType(), e.sender(), e.senderName(), e.originalAuthor(), e.forwarded(), e.quotedExternalId(),
+            e.messageAt(), e.capturedAt(), e.receivedAt(), e.text(), byEvent.getOrDefault(e.id(), List.of()))).toList();
+    }
+
+    public List<Chat> chats() {
+        return jdbc.query("SELECT * FROM authorized_chats ORDER BY active DESC, connector, name, chat_id",
+            (rs, row) -> new Chat(rs.getString("connector"), rs.getString("chat_id"), rs.getString("name"),
+                rs.getBoolean("active"), rs.getString("updated_at"), rs.getString("updated_by")));
+    }
+
+    /** Authorizes a chat or changes it; chats are deactivated, never deleted, so stored messages keep their origin. */
+    public Chat saveChat(String connector, String chatId, String name, boolean active, String by) {
+        jdbc.update("""
+            INSERT INTO authorized_chats (connector, chat_id, name, active, updated_by) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (connector, chat_id) DO UPDATE SET name = excluded.name, active = excluded.active,
+              updated_at = %s, updated_by = excluded.updated_by
+            """.formatted(AuthController.NOW), connector, chatId, blank(name), active ? 1 : 0, by);
+        return chats().stream().filter(c -> c.connector().equals(connector) && c.chatId().equals(chatId)).findFirst().orElseThrow();
+    }
+
+    private MessageEvent mapEvent(ResultSet rs, int row) throws SQLException {
+        return new MessageEvent(rs.getLong("id"), rs.getString("connector"), rs.getString("account"), rs.getString("chat_id"),
+            rs.getString("chat_name"), rs.getString("external_id"), rs.getString("event_type"), rs.getString("sender"),
+            rs.getString("sender_name"), rs.getString("original_author"), rs.getBoolean("forwarded"), rs.getString("quoted_external_id"),
+            rs.getString("message_at"), rs.getString("captured_at"), rs.getString("received_at"), rs.getString("text"), List.of());
+    }
+
+    private Attachment mapAttachment(ResultSet rs) throws SQLException {
+        long size = rs.getLong("size_bytes");
+        Long sizeBytes = rs.wasNull() ? null : size;
+        return new Attachment(rs.getLong("id"), rs.getInt("position"), rs.getString("kind"), rs.getString("mime_type"),
+            rs.getString("file_name"), sizeBytes, rs.getString("sha256"), rs.getString("status"),
+            rs.getString("error"), rs.getString("transcription"));
+    }
+
+    private static String blank(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+}

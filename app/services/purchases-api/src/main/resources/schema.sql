@@ -69,3 +69,59 @@ CREATE TABLE IF NOT EXISTS integration_settings (
   updated_by TEXT,
   PRIMARY KEY (integration, name)
 );
+
+-- Entrada de mensagens (docs/PLANO_FLUXO_PAGAMENTO.md). Só conversas autorizadas são gravadas.
+CREATE TABLE IF NOT EXISTS authorized_chats (
+  connector TEXT NOT NULL CHECK (length(connector) <= 40),
+  chat_id TEXT NOT NULL CHECK (length(chat_id) <= 200),
+  name TEXT CHECK (name IS NULL OR length(name) <= 120),
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_by TEXT,
+  PRIMARY KEY (connector, chat_id)
+);
+
+-- Um registro por evento recebido (nova, edição, exclusão); nunca é alterado.
+-- dedupe_key faz a reentrega técnica do mesmo evento cair no registro já existente.
+CREATE TABLE IF NOT EXISTS message_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connector TEXT NOT NULL,
+  account TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  event_type TEXT NOT NULL CHECK (event_type IN ('NEW','EDIT','DELETE')),
+  dedupe_key TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  sender_name TEXT,
+  original_author TEXT,
+  forwarded INTEGER NOT NULL DEFAULT 0 CHECK (forwarded IN (0,1)),
+  quoted_external_id TEXT,
+  message_at TEXT NOT NULL,
+  captured_at TEXT NOT NULL,
+  received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  text TEXT,
+  raw_json TEXT,
+  UNIQUE (connector, account, chat_id, external_id, dedupe_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_message_events_chat ON message_events(chat_id, message_at DESC);
+
+CREATE TABLE IF NOT EXISTS attachments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_event_id INTEGER NOT NULL REFERENCES message_events(id),
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('IMAGE','AUDIO','VIDEO','DOCUMENT','STICKER','OTHER')),
+  mime_type TEXT,
+  file_name TEXT,
+  size_bytes INTEGER CHECK (size_bytes IS NULL OR size_bytes >= 0),
+  media_ref TEXT,
+  sha256 TEXT,
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','AVAILABLE','FAILED')),
+  storage_path TEXT,
+  error TEXT,
+  transcription TEXT,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (message_event_id, position)
+);
+
