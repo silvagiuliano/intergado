@@ -38,7 +38,9 @@ public enum Role {
         if (under(path, "/api/users") || under(path, "/api/integrations")) return ADMIN;
         // Stored WhatsApp messages carry personal data: not open to LEITOR, not even for reading.
         if (under(path, "/api/messages")) return OPERADOR;
+        // The approval matrix has names and phones: OPERADOR reads it to record decisions, only ADMIN changes it.
         boolean read = method.equals("GET") || method.equals("HEAD") || method.equals("OPTIONS");
+        if (under(path, "/api/approvers")) return read ? OPERADOR : ADMIN;
         if (read) return LEITOR;
         if (under(path, "/api/purchases") || under(path, "/api/farms") || under(path, "/api/cases")) return OPERADOR;
         return ADMIN;

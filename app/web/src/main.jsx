@@ -54,11 +54,13 @@ function placeFor(hash, role) {
   // The inbox shows raw WhatsApp messages: same rule as /api/messages, from OPERADOR up.
   if (hash === '#entrada' && role !== 'LEITOR') return { view: 'inbox' }
   if (hash === '#casos') return { view: 'cases' }
+  if (hash === '#pendencias') return { view: 'pendencies' }
+  if (hash === '#alcadas' && role !== 'LEITOR') return { view: 'approvers' }
   const match = /^#casos\/(\d+)$/.exec(hash)
   if (match) return { view: 'case', caseId: Number(match[1]) }
   return { view: 'dashboard' }
 }
-const crumbs = { users: ['Configuração', 'Usuários'], integrations: ['Configuração', 'Integrações'], inbox: ['Operação', 'Entrada'], cases: ['Operação', 'Casos'], case: ['Operação', 'Casos'] }
+const crumbs = { users: ['Configuração', 'Usuários'], integrations: ['Configuração', 'Integrações'], inbox: ['Operação', 'Entrada'], cases: ['Operação', 'Casos'], case: ['Operação', 'Casos'], pendencies: ['Operação', 'Pendências'], approvers: ['Operação', 'Alçadas'] }
 
 const sendJson = method => (url, body) => readJson(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 const postJson = sendJson('POST')
@@ -202,7 +204,9 @@ function App({ user, onLogout, onExpired }) {
         <a href="#solicitacoes"><Icon name="box"/> Solicitações</a>
         <a href="#indicadores"><Icon name="chart"/> Indicadores</a>
         {canEdit && <a className={view === 'inbox' ? 'nav-active' : ''} href="#entrada"><Icon name="inbox"/> Entrada</a>}
+        <a className={view === 'pendencies' ? 'nav-active' : ''} href="#pendencias"><Icon name="clock"/> Pendências</a>
         <a className={view === 'cases' || view === 'case' ? 'nav-active' : ''} href="#casos"><Icon name="file"/> Casos</a>
+        {canEdit && <a className={view === 'approvers' ? 'nav-active' : ''} href="#alcadas"><Icon name="check"/> Alçadas</a>}
         {isAdmin && <a className={view === 'integrations' ? 'nav-active' : ''} href="#integracoes"><Icon name="plug"/> Integrações</a>}
         {isAdmin && <a className={view === 'users' ? 'nav-active' : ''} href="#usuarios"><Icon name="users"/> Usuários</a>}
         <a href="/swagger-ui/index.html" target="_blank" rel="noreferrer"><Icon name="box"/> API de cadastros</a>
@@ -216,6 +220,8 @@ function App({ user, onLogout, onExpired }) {
       : view === 'integrations' ? <Integrations onExpired={onExpired}/>
       : view === 'inbox' ? <Inbox onExpired={onExpired}/>
       : view === 'cases' ? <Cases user={user} onExpired={onExpired}/>
+      : view === 'pendencies' ? <Pendencies onExpired={onExpired}/>
+      : view === 'approvers' ? <Approvers user={user} onExpired={onExpired}/>
       : <CaseDetail key={place.caseId} id={place.caseId} user={user} onExpired={onExpired}/>}</div></main> :
     <main id="visao" className="content">
       <header className="topbar"><div className="breadcrumbs">Operação <span>/</span> Fazendas <span>/</span> <strong>Visão geral</strong></div><div className="topbar-right"><span className="live-dot"/> Compras atualizadas ao abrir <button className="refresh" onClick={load} title="Atualizar dados" aria-label="Atualizar dados"><Icon name="refresh" size={17}/></button><span className="user-email" title={roleLabels[user.role]}>{user.email} · {roleLabels[user.role]}</span><button className="refresh logout" onClick={onLogout} title="Sair" aria-label="Sair"><Icon name="logout" size={17}/></button></div></header>
@@ -430,10 +436,12 @@ function Users({ user, onExpired }) {
   </>
 }
 
-const caseStatusLabels = { AWAITING_DATA: 'Aguardando dados', AWAITING_DECISION: 'Aguardando decisão' }
+const caseStatusLabels = { AWAITING_DATA: 'Aguardando dados', AWAITING_DECISION: 'Aguardando decisão', AWAITING_REVIEW: 'Aguardando revisão', REFUSED: 'Recusado', VALIDATED: 'Validado' }
 const eventLabels = { EDIT: 'Edição', DELETE: 'Apagada' }
 const kindLabels = { IMAGE: 'Imagem', AUDIO: 'Áudio', VIDEO: 'Vídeo', DOCUMENT: 'Documento', STICKER: 'Figurinha', OTHER: 'Arquivo' }
 const person = (name, jid) => name || (jid ? jid.split('@')[0] : '—')
+// WhatsApp sends no name with edits and deletions; reuse the one the same sender has in the other messages.
+const senderNames = list => Object.fromEntries((list || []).filter(m => m.senderName).map(m => [m.sender, m.senderName]))
 const isoDate = value => value.split('-').reverse().join('/')
 const fieldText = (field, value) => !value ? '—' : field.kind === 'MONEY' ? money(value) : field.kind === 'DATE' ? isoDate(value) : value
 
@@ -468,12 +476,13 @@ function AttachmentLine({ attachment: a, canOpen, onRetry, busy }) {
   </li>
 }
 
-function MessageCard({ message: m, selected, onSelect, canOpen, onRetry, busy, actions }) {
+function MessageCard({ message: m, names = {}, selected, onSelect, canOpen, onRetry, busy, actions }) {
+  const author = person(m.senderName || names[m.sender], m.sender)
   return <article className={`message${m.eventType === 'DELETE' ? ' message-deleted' : ''}${selected ? ' message-selected' : ''}`}>
-    {onSelect && <input type="checkbox" checked={selected} onChange={onSelect} aria-label={`Selecionar mensagem de ${person(m.senderName, m.sender)}`}/>}
+    {onSelect && <input type="checkbox" checked={selected} onChange={onSelect} aria-label={`Selecionar mensagem de ${author}`}/>}
     <div className="message-body">
       <div className="message-head">
-        <strong>{person(m.senderName, m.sender)}</strong>
+        <strong>{author}</strong>
         <span>{m.chatName || m.chatId}</span>
         <span>{dateTime(m.messageAt)}</span>
         {eventLabels[m.eventType] && <span className="badge badge-quoting">{eventLabels[m.eventType]}</span>}
@@ -500,6 +509,7 @@ function Inbox({ onExpired }) {
   }
   useEffect(() => { load() }, [])
   const { retry, busy } = useRetry(load, fail)
+  const names = useMemo(() => senderNames(items), [items])
   const toggle = id => setSelected(list => list.includes(id) ? list.filter(x => x !== id) : [...list, id])
   const openCase = detail => { window.location.hash = `#casos/${detail.summary.id}` }
   return <>
@@ -514,7 +524,7 @@ function Inbox({ onExpired }) {
         <button className="refresh" onClick={load} title="Atualizar" aria-label="Atualizar"><Icon name="refresh" size={17}/></button></div>
       {!items && !error && <p className="empty">Carregando...</p>}
       {items?.length === 0 && <div className="empty-table">Nenhuma mensagem sem caso. Só chegam aqui mensagens das conversas autorizadas para captura.</div>}
-      {items?.map(m => <MessageCard key={m.id} message={m} selected={selected.includes(m.id)} onSelect={() => toggle(m.id)} canOpen onRetry={retry} busy={busy}/>)}
+      {items?.map(m => <MessageCard key={m.id} message={m} names={names} selected={selected.includes(m.id)} onSelect={() => toggle(m.id)} canOpen onRetry={retry} busy={busy}/>)}
     </section>
     {modal === 'create' && <CaseForm types={types} messageIds={selected} onClose={() => setModal(null)} onSaved={openCase} onExpired={onExpired}/>}
     {modal === 'link' && <LinkToCase messageIds={selected} onClose={() => setModal(null)} onSaved={openCase} onExpired={onExpired}/>}
@@ -548,7 +558,7 @@ function CaseForm({ types, detail, messageIds = [], onClose, onSaved, onExpired 
     const value = current?.fields[field.name] ?? ''
     if (field.kind === 'LONG_TEXT') return <textarea name={field.name} rows="3" maxLength={field.max} defaultValue={value}/>
     if (field.kind === 'DATE') return <input name={field.name} type="date" defaultValue={value}/>
-    if (field.kind === 'MONEY') return <input name={field.name} inputMode="decimal" placeholder="1.250,00" defaultValue={value.replace('.', ',')}/>
+    if (field.kind === 'MONEY') return <input name={field.name} inputMode="decimal" placeholder="Ex.: 1.250,00" defaultValue={value.replace('.', ',')}/>
     return <input name={field.name} maxLength={field.max} defaultValue={value}/>
   }
   return <Modal onClose={onClose} eyebrow={current ? `${current.code} · VERSÃO ${current.version}` : 'NOVO CASO'}
@@ -612,7 +622,7 @@ function Cases({ user, onExpired }) {
   }
   useEffect(() => { load() }, [status])
   return <>
-    <div className="page-heading"><div><div className="eyebrow">OPERAÇÃO</div><h1>Casos</h1><p>Pedidos de pagamento montados a partir das mensagens, com o motivo de cada pendência. Decisão e revisão entram na próxima etapa.</p></div>
+    <div className="page-heading"><div><div className="eyebrow">OPERAÇÃO</div><h1>Casos</h1><p>Pedidos de pagamento montados a partir das mensagens. Um caso só fica validado com a aprovação de quem decide e a revisão de quem confere a mesma versão.</p></div>
       {canEdit && <button className="primary" disabled={!types} onClick={() => setCreating(true)}><Icon name="plus" size={19}/> Novo caso</button>}</div>
     {error && <div className="error" role="alert">{error} <button onClick={load}>Tentar novamente</button></div>}
     <section className="panel requests">
@@ -640,6 +650,7 @@ function CaseDetail({ id, user, onExpired }) {
   const [detail, setDetail] = useState(null)
   const [error, setError] = useState('')
   const [editing, setEditing] = useState(false)
+  const [recording, setRecording] = useState(null)
   const types = useCaseTypes(onExpired)
   const fail = e => e instanceof Unauthorized ? onExpired() : setError(e.message)
   async function load() {
@@ -655,6 +666,7 @@ function CaseDetail({ id, user, onExpired }) {
   }
   if (!detail) return error ? <div className="error" role="alert">{error} <button onClick={load}>Tentar novamente</button></div> : <p className="empty">Carregando...</p>
   const c = detail.summary
+  const names = senderNames(detail.messages)
   const definition = types?.find(t => t.key === c.type)
   // One unlink button per message: on its first event (the original); edits and deletions go with it.
   const firstOfMessage = new Set()
@@ -666,9 +678,10 @@ function CaseDetail({ id, user, onExpired }) {
       {canEdit && definition && <button className="primary" onClick={() => setEditing(true)}><Icon name="edit" size={17}/> Corrigir campos</button>}</div>
     {error && <div className="error" role="alert">{error} <button onClick={load}>Recarregar</button></div>}
     <section className="panel case-panel">
-      <div className="panel-head"><div><h2>Situação</h2><p>O que falta para o caso seguir.</p></div><CaseStatus summary={c}/></div>
-      <ul className="case-pending-list">{c.pending.map(p => <li key={p.code} className={`pending-${p.code.toLowerCase()}`}>{p.detail}</li>)}</ul>
+      <div className="panel-head"><div><h2>Situação</h2><p>{c.status === 'VALIDATED' ? 'Aprovado e revisado na versão atual.' : c.status === 'REFUSED' ? 'Recusa registrada. Uma correção de valor ou escopo pede nova decisão.' : 'O que falta para o caso seguir.'}</p></div><CaseStatus summary={c}/></div>
+      {c.pending.length > 0 && <ul className="case-pending-list">{c.pending.map(p => <li key={p.code} className={`pending-${p.code.toLowerCase()}`}>{p.detail}</li>)}</ul>}
     </section>
+    <DecisionPanel detail={detail} canEdit={canEdit} onDecide={() => setRecording('decision')} onReview={() => setRecording('review')}/>
     <section className="panel case-panel">
       <div className="panel-head"><div><h2>Campos da versão {c.version}</h2><p>Valores atuais. As versões anteriores estão no histórico abaixo.</p></div></div>
       <dl className="case-fields">{definition?.fields.map(f => <div key={f.name} className={!c.fields[f.name] && f.required ? 'field-missing' : ''}>
@@ -677,7 +690,7 @@ function CaseDetail({ id, user, onExpired }) {
     <section className="panel message-list">
       <div className="panel-head"><div><h2>Evidências</h2><p>{detail.messages.length ? 'Mensagens vinculadas, em ordem de envio, com edições e exclusões.' : 'Nenhuma mensagem vinculada.'}{canEdit ? ' Para juntar mensagens, use a Entrada.' : ''}</p></div>
         {canEdit && <a className="secondary" href="#entrada">Abrir Entrada</a>}</div>
-      {detail.messages.map(m => <MessageCard key={m.id} message={m} canOpen={canEdit} onRetry={canEdit ? retry : null} busy={busy}
+      {detail.messages.map(m => <MessageCard key={m.id} message={m} names={names} canOpen={canEdit} onRetry={canEdit ? retry : null} busy={busy}
         actions={canEdit && firstOfMessage.has(m.id) ? <button type="button" className="link-button message-action" onClick={() => unlink(m)}>Desvincular</button> : null}/>)}
     </section>
     <section className="panel case-panel">
@@ -692,8 +705,233 @@ function CaseDetail({ id, user, onExpired }) {
         </li>
       })}</ol>
     </section>
+    {recording === 'decision' && <DecisionForm detail={detail} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
+    {recording === 'review' && <ReviewForm detail={detail} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
     {editing && types && <CaseForm types={types} detail={detail} onClose={() => setEditing(false)} onSaved={updated => { setDetail(updated); setEditing(false) }} onExpired={onExpired}/>}
   </>
+}
+
+const resultLabels = { APPROVED: 'Aprovado', REFUSED: 'Recusado', CANCELLED: 'Cancelada' }
+const resultBadges = { APPROVED: 'badge-validated', REFUSED: 'badge-refused', CANCELLED: 'badge-inactive' }
+const reasonLabels = { MISSING_DATA: 'Falta dado', AWAITING_DECISION: 'Falta decisão', AWAITING_REVIEW: 'Aguardando revisão', MEDIA_FAILED: 'Anexo com falha', MEDIA_PENDING: 'Anexo aguardando download', DECISION_WARNING: 'Aviso de alçada' }
+const openStatuses = ['AWAITING_DATA', 'AWAITING_DECISION', 'AWAITING_REVIEW']
+const describeRule = a => `${a.scope || 'qualquer destino'}, ${a.maxAmount ? `até ${money(a.maxAmount)}` : 'sem limite'}`
+const snippet = (text, size = 70) => !text ? '' : text.length > size ? `${text.slice(0, size)}…` : text
+
+function DecisionPanel({ detail, canEdit, onDecide, onReview }) {
+  const c = detail.summary
+  const byId = Object.fromEntries(detail.messages.map(m => [m.id, m]))
+  const names = senderNames(detail.messages)
+  const evidence = d => d.evidenceMessageId && byId[d.evidenceMessageId]
+  return <section className="panel case-panel">
+    <div className="panel-head"><div><h2>Decisão e revisão</h2><p>Decisão: quem autorizou, com a mensagem que prova. Revisão: quem conferiu campos e evidências desta versão.</p></div>
+      {canEdit && <div className="heading-actions">
+        <button type="button" className="secondary" onClick={onReview} disabled={!!c.review || c.status === 'AWAITING_DATA'} title={c.review ? 'Versão já revisada' : c.status === 'AWAITING_DATA' ? 'Complete os dados antes' : undefined}>Registrar revisão</button>
+        <button type="button" className="primary" onClick={onDecide}>Registrar decisão</button>
+      </div>}</div>
+    <div className="decision-grid">
+      <div>
+        <dt>Decisão vigente</dt>
+        {c.decision ? <dd><span className={`badge ${resultBadges[c.decision.result]}`}>{resultLabels[c.decision.result]}</span> por <strong>{c.decision.authorName}</strong> em {dateTime(c.decision.decidedAt)}
+          <small className={c.decision.competence === 'MATCH' ? 'competence-ok' : 'competence-warning'}>{c.decision.competenceNote}</small></dd>
+          : <dd className="muted">Nenhuma para a versão {c.version}.</dd>}
+      </div>
+      <div>
+        <dt>Revisão da versão {c.version}</dt>
+        {c.review ? <dd>Conferida por <strong>{c.review.reviewedBy}</strong> em {dateTime(c.review.reviewedAt)}{c.review.note && <small>{c.review.note}</small>}</dd>
+          : <dd className="muted">Não revisada.</dd>}
+      </div>
+    </div>
+    {(detail.decisions.length > 0 || detail.reviews.length > 0) && <ol className="versions decision-history">
+      {[...detail.decisions.map(d => ({ kind: 'decision', at: d.recordedAt, d })), ...detail.reviews.map(r => ({ kind: 'review', at: r.reviewedAt, r }))]
+        .sort((a, b) => b.at.localeCompare(a.at)).map(item => item.kind === 'decision'
+          ? <li key={`d${item.d.id}`}>
+              <div className="version-head"><span className={`badge ${resultBadges[item.d.result]}`}>{resultLabels[item.d.result]}</span><strong>{item.d.authorName}</strong><span>versão {item.d.version} · decidido em {dateTime(item.d.decidedAt)} · registrado por {item.d.recordedBy}</span></div>
+              <p className={item.d.competence === 'MATCH' ? '' : 'competence-warning'}>{item.d.competenceNote}</p>
+              {evidence(item.d) && <p className="decision-evidence">Mensagem de {person(evidence(item.d).senderName || names[evidence(item.d).sender], evidence(item.d).sender)}: “{snippet(evidence(item.d).text, 140)}”</p>}
+              {item.d.note && <p>{item.d.note}</p>}
+            </li>
+          : <li key={`r${item.r.id}`}>
+              <div className="version-head"><span className="badge">Revisão</span><strong>{item.r.reviewedBy}</strong><span>versão {item.r.version} · {dateTime(item.r.reviewedAt)}</span></div>
+              {item.r.note && <p>{item.r.note}</p>}
+            </li>)}
+    </ol>}
+  </section>
+}
+
+function DecisionForm({ detail, onClose, onSaved, onExpired }) {
+  const c = detail.summary
+  const [rules, setRules] = useState([])
+  const [result, setResult] = useState('APPROVED')
+  const [messageId, setMessageId] = useState('')
+  const [approverId, setApproverId] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    readJson('/api/approvers').then(list => setRules(list.filter(a => a.active && a.caseType === c.type)))
+      .catch(e => e instanceof Unauthorized ? onExpired() : setRules([]))
+  }, [])
+  const names = senderNames(detail.messages)
+  // Only the original text of each message is offered; our own messages (the account) are never a decision.
+  const candidates = detail.messages.filter(m => m.eventType !== 'DELETE' && m.text && m.sender !== m.account)
+  async function submit(event) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setSaving(true); setError('')
+    try {
+      onSaved(await postJson(`/api/cases/${c.id}/decisions`, {
+        version: c.version, result,
+        evidenceMessageId: messageId ? Number(messageId) : null,
+        approverId: approverId ? Number(approverId) : null,
+        authorName: form.get('authorName') || null,
+        note: form.get('note') || null,
+      }))
+    } catch (e) { e instanceof Unauthorized ? onExpired() : setError(e.message) }
+    finally { setSaving(false) }
+  }
+  return <Modal onClose={onClose} eyebrow={`${c.code} · VERSÃO ${c.version}`} title="Registrar decisão"
+    intro="Registre a decisão de quem tem competência, como foi dada (de preferência a mensagem no grupo). Silêncio ou resumo sem confirmação não é aprovação.">
+    <form onSubmit={submit}>
+      <fieldset className="choice"><legend>Resultado</legend>
+        {['APPROVED', 'REFUSED', ...(c.decision ? ['CANCELLED'] : [])].map(r => <label key={r}><input type="radio" name="result" checked={result === r} onChange={() => setResult(r)}/> {r === 'CANCELLED' ? 'Cancelar a decisão vigente' : resultLabels[r]}</label>)}
+      </fieldset>
+      <label>Mensagem com a decisão<select value={messageId} onChange={e => setMessageId(e.target.value)}>
+        <option value="">Sem mensagem (decisão por outro meio)</option>
+        {candidates.map(m => <option key={m.id} value={m.id}>{person(m.senderName || names[m.sender], m.sender)} · {dateTime(m.messageAt)} · {snippet(m.text, 50)}</option>)}
+      </select><small className="field-help">Só aparecem mensagens vinculadas ao caso. A data da decisão é a da mensagem.</small></label>
+      <label>Quem decidiu<select value={approverId} onChange={e => setApproverId(e.target.value)}>
+        <option value="">{messageId ? 'Quem enviou a mensagem' : 'Informar o nome abaixo'}</option>
+        {rules.map(a => <option key={a.id} value={a.id}>{a.name} · {describeRule(a)}</option>)}
+      </select><small className="field-help">A matriz de alçadas ainda não foi validada pela equipe: fora dela, a decisão é registrada com aviso.</small></label>
+      {!approverId && !messageId && <label>Nome de quem decidiu<input name="authorName" maxLength="100" required placeholder="Ex.: Seu Augusto, por telefone"/></label>}
+      <label>Observação (opcional)<input name="note" maxLength="500"/></label>
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancelar</button><button type="submit" className="primary" disabled={saving}>{saving ? 'Registrando...' : 'Registrar decisão'}</button></div>
+    </form>
+  </Modal>
+}
+
+function ReviewForm({ detail, onClose, onSaved, onExpired }) {
+  const c = detail.summary
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  async function submit(event) {
+    event.preventDefault()
+    setSaving(true); setError('')
+    try { onSaved(await postJson(`/api/cases/${c.id}/reviews`, { version: c.version, note: new FormData(event.currentTarget).get('note') || null })) }
+    catch (e) { e instanceof Unauthorized ? onExpired() : setError(e.message) }
+    finally { setSaving(false) }
+  }
+  return <Modal onClose={onClose} eyebrow={`${c.code} · VERSÃO ${c.version}`} title="Registrar revisão"
+    intro="A revisão confirma que os campos desta versão correspondem às evidências e que as mensagens certas estão vinculadas. Ela não substitui a decisão de quem autoriza.">
+    <form onSubmit={submit}>
+      <label className="confirm"><input type="checkbox" required/> Conferi valor, favorecido, destino e descrição com as mensagens e anexos do caso.</label>
+      <label>Observação (opcional)<input name="note" maxLength="500" placeholder="Ex.: valor confere com o boleto"/></label>
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancelar</button><button type="submit" className="primary" disabled={saving}>{saving ? 'Registrando...' : 'Registrar revisão'}</button></div>
+    </form>
+  </Modal>
+}
+
+function Pendencies({ onExpired }) {
+  const [items, setItems] = useState(null)
+  const [reason, setReason] = useState('ALL')
+  const [error, setError] = useState('')
+  async function load() {
+    try { setError(''); setItems(await readJson('/api/cases')) }
+    catch (e) { e instanceof Unauthorized ? onExpired() : setError(e.message) }
+  }
+  useEffect(() => { load() }, [])
+  // Open cases, plus closed ones with an active signal (warning or failed attachment).
+  const open = (items || []).filter(c => openStatuses.includes(c.status) || c.pending.some(p => p.code === 'DECISION_WARNING' || p.code === 'MEDIA_FAILED'))
+  const counts = {}
+  for (const c of open) for (const p of c.pending) counts[p.code] = (counts[p.code] || 0) + 1
+  const visible = reason === 'ALL' ? open : open.filter(c => c.pending.some(p => p.code === reason))
+  return <>
+    <div className="page-heading"><div><div className="eyebrow">OPERAÇÃO</div><h1>Pendências</h1><p>Casos que ainda precisam de alguém, com o motivo. Silêncio não aprova nem recusa: o caso fica aqui até haver decisão.</p></div>
+      <button className="refresh" onClick={load} title="Atualizar" aria-label="Atualizar"><Icon name="refresh" size={17}/></button></div>
+    {error && <div className="error" role="alert">{error} <button onClick={load}>Tentar novamente</button></div>}
+    <div className="reason-filters" role="group" aria-label="Filtrar por motivo">
+      <button type="button" className={reason === 'ALL' ? 'chip chip-active' : 'chip'} onClick={() => setReason('ALL')}>Todas <strong>{open.length}</strong></button>
+      {Object.keys(reasonLabels).filter(code => counts[code]).map(code => <button type="button" key={code} className={reason === code ? 'chip chip-active' : 'chip'} onClick={() => setReason(code)}>{reasonLabels[code]} <strong>{counts[code]}</strong></button>)}
+    </div>
+    <section className="panel requests">
+      {!items && !error && <p className="empty case-empty">Carregando...</p>}
+      {items && <div className="table-wrap"><table><thead><tr><th>CASO</th><th>VALOR</th><th>SITUAÇÃO</th><th>MOTIVO</th><th>RESPONSÁVEL</th><th>ATUALIZADO</th></tr></thead><tbody>
+        {visible.map(c => <tr key={c.id} className="case-row" onClick={() => { window.location.hash = `#casos/${c.id}` }}>
+          <td><a className="item-title" href={`#casos/${c.id}`}>{c.code} · {c.fields.description || 'Sem descrição'}</a><span className="item-sub">{c.fields.payee || 'Favorecido não informado'} · {c.fields.destination || 'destino não informado'}</span></td>
+          <td className="amount">{c.fields.amount ? money(c.fields.amount) : '—'}</td>
+          <td><CaseStatus summary={c}/></td>
+          <td className="reason-cell">{c.pending.map(p => <span key={p.code} className={`reason reason-${p.code.toLowerCase()}`}>{p.detail}</span>)}</td>
+          <td>{c.assignee || '—'}</td>
+          <td><span className="item-sub">{dateTime(c.updatedAt)}</span></td>
+        </tr>)}
+      </tbody></table>{visible.length === 0 && <div className="empty-table">Nada pendente{reason === 'ALL' ? '' : ' por este motivo'}.</div>}</div>}
+    </section>
+  </>
+}
+
+function Approvers({ user, onExpired }) {
+  const isAdmin = user.role === 'ADMIN'
+  const [items, setItems] = useState(null)
+  const [editing, setEditing] = useState(null)
+  const [error, setError] = useState('')
+  const types = useCaseTypes(onExpired)
+  async function load() {
+    try { setError(''); setItems(await readJson('/api/approvers')) }
+    catch (e) { e instanceof Unauthorized ? onExpired() : setError(e.message) }
+  }
+  useEffect(() => { load() }, [])
+  const typeLabel = key => types?.find(t => t.key === key)?.label || key
+  return <>
+    <div className="page-heading"><div><div className="eyebrow">OPERAÇÃO</div><h1>Alçadas</h1><p>Quem pode decidir o quê. A decisão é reconhecida pelo telefone de quem respondeu no grupo. Enquanto a equipe não validar esta matriz, ela só gera aviso e não impede a validação.</p></div>
+      {isAdmin && <button className="primary" onClick={() => setEditing({})}><Icon name="plus" size={19}/> Nova regra</button>}</div>
+    {error && <div className="error" role="alert">{error} <button onClick={load}>Tentar novamente</button></div>}
+    <section className="panel requests">
+      {!items && !error && <p className="empty case-empty">Carregando...</p>}
+      {items && <div className="table-wrap"><table><thead><tr><th>PESSOA</th><th>TIPO DE CASO</th><th>ESCOPO</th><th>LIMITE</th><th>SITUAÇÃO</th>{isAdmin && <th/>}</tr></thead><tbody>
+        {items.map(a => <tr key={a.id} className={a.active ? '' : 'user-inactive'}>
+          <td><span className="item-title">{a.name}</span><span className="item-sub">{[a.phone, a.email].filter(Boolean).join(' · ')}</span></td>
+          <td>{typeLabel(a.caseType)}</td>
+          <td>{a.scope || 'Qualquer destino'}</td>
+          <td className="amount">{a.maxAmount ? money(a.maxAmount) : 'Sem limite'}</td>
+          <td><span className={`badge ${a.active ? 'badge-paid' : 'badge-inactive'}`}>{a.active ? 'Ativa' : 'Inativa'}</span></td>
+          {isAdmin && <td><button type="button" className="icon-button" onClick={() => setEditing(a)} aria-label={`Editar regra de ${a.name}`}><Icon name="edit" size={15}/></button></td>}
+        </tr>)}
+      </tbody></table>{items.length === 0 && <div className="empty-table">Nenhuma regra cadastrada. As decisões são registradas com o aviso “matriz sem regras”.</div>}</div>}
+    </section>
+    {editing && types && <ApproverForm rule={editing.id ? editing : null} types={types.filter(t => t.available)} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load() }} onExpired={onExpired}/>}
+  </>
+}
+
+function ApproverForm({ rule, types, onClose, onSaved, onExpired }) {
+  const { saving, error, save } = useSave(onSaved, onExpired)
+  function submit(event) {
+    event.preventDefault()
+    const fields = Object.fromEntries(new FormData(event.currentTarget))
+    fields.active = fields.active === 'on'
+    save(() => rule ? putJson(`/api/approvers/${rule.id}`, fields) : postJson('/api/approvers', fields))
+  }
+  return <Modal onClose={onClose} eyebrow="MATRIZ DE ALÇADAS" title={rule ? `Editar regra de ${rule.name}` : 'Nova regra'}
+    intro="Uma regra por combinação de pessoa, escopo e limite. Regras não são apagadas: desative a que deixou de valer.">
+    <form onSubmit={submit}>
+      <label>Nome<input name="name" required maxLength="100" autoFocus defaultValue={rule?.name} placeholder="Ex.: Heloísa"/></label>
+      <div className="form-grid">
+        <label>WhatsApp<input name="phone" inputMode="numeric" defaultValue={rule?.phone ?? ''} placeholder="5591999990000"/></label>
+        <label>E-mail (opcional)<input name="email" type="email" maxLength="254" defaultValue={rule?.email ?? ''}/></label>
+      </div>
+      <label>Tipo de caso<select name="caseType" defaultValue={rule?.caseType ?? types[0]?.key}>{types.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}</select></label>
+      <div className="form-grid">
+        <label>Escopo (opcional)<input name="scope" maxLength="200" defaultValue={rule?.scope ?? ''} placeholder="Ex.: obra"/>
+          <small className="field-help">Parte do destino do caso. Vazio: qualquer destino.</small></label>
+        <label>Limite (R$, opcional)<input name="maxAmount" inputMode="decimal" defaultValue={rule?.maxAmount?.replace('.', ',') ?? ''} placeholder="Ex.: 5.000,00"/>
+          <small className="field-help">Vazio: sem limite.</small></label>
+      </div>
+      <label className="confirm"><input type="checkbox" name="active" defaultChecked={rule ? rule.active : true}/> Regra ativa</label>
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancelar</button><button type="submit" className="primary" disabled={saving}>{saving ? 'Salvando...' : rule ? 'Salvar regra' : 'Cadastrar regra'}</button></div>
+    </form>
+  </Modal>
 }
 
 const sourceLabels = { tela: 'Salvo na tela', '.env': 'Do .env', 'padrão': 'Padrão' }

@@ -167,3 +167,52 @@ CREATE TABLE IF NOT EXISTS case_messages (
 
 CREATE INDEX IF NOT EXISTS idx_case_messages_event ON case_messages(message_event_id);
 CREATE INDEX IF NOT EXISTS idx_message_events_key ON message_events(connector, account, chat_id, external_id);
+
+-- Matriz de alçadas (etapa 4). Uma linha por regra; a mesma pessoa (telefone) pode ter várias.
+-- Enquanto a equipe não validar a matriz, ela só gera aviso na decisão; não bloqueia.
+CREATE TABLE IF NOT EXISTS approvers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL CHECK (length(name) <= 100),
+  phone TEXT CHECK (phone IS NULL OR length(phone) <= 20),
+  email TEXT CHECK (email IS NULL OR length(email) <= 254),
+  case_type TEXT NOT NULL CHECK (case_type IN ('PAYMENT','HERD','PURCHASE')),
+  scope TEXT CHECK (scope IS NULL OR length(scope) <= 200),
+  max_amount TEXT,
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_by TEXT
+);
+
+-- Decisão de negócio sobre uma versão do caso. Nunca é alterada: cancelar é uma decisão nova.
+-- competence é o resultado da conferência com a matriz no momento do registro.
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER NOT NULL REFERENCES cases(id),
+  version INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  result TEXT NOT NULL CHECK (result IN ('APPROVED','REFUSED','CANCELLED')),
+  author_name TEXT NOT NULL,
+  author_phone TEXT,
+  approver_id INTEGER REFERENCES approvers(id),
+  competence TEXT NOT NULL CHECK (competence IN ('MATCH','NO_MATCH','NO_MATRIX')),
+  competence_note TEXT,
+  evidence_message_id INTEGER REFERENCES message_events(id),
+  decided_at TEXT NOT NULL,
+  note TEXT,
+  recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  recorded_by TEXT NOT NULL
+);
+
+-- Revisão do registro: quem conferiu campos e evidências de uma versão.
+CREATE TABLE IF NOT EXISTS reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER NOT NULL REFERENCES cases(id),
+  version INTEGER NOT NULL,
+  reviewed_by TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  note TEXT,
+  UNIQUE (case_id, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_decisions_case ON decisions(case_id, id);

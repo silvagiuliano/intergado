@@ -24,6 +24,11 @@ class RoleTest {
         assertEquals(Role.OPERADOR, Role.required("POST", "/api/cases"));
         assertEquals(Role.OPERADOR, Role.required("DELETE", "/api/cases/3/messages/9"));
         assertEquals(Role.LEITOR, Role.required("GET", "/api/cases/3"));
+        assertEquals(Role.OPERADOR, Role.required("POST", "/api/cases/3/decisions"));
+        assertEquals(Role.OPERADOR, Role.required("POST", "/api/cases/3/reviews"));
+        assertEquals(Role.OPERADOR, Role.required("GET", "/api/approvers"));
+        assertEquals(Role.ADMIN, Role.required("POST", "/api/approvers"));
+        assertEquals(Role.ADMIN, Role.required("PUT", "/api/approvers/2"));
         assertEquals(Role.LEITOR, Role.required("GET", "/api/cases/7"));
     }
 

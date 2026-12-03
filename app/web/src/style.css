@@ -50,3 +50,16 @@
 @media(max-width:760px){.heading-actions{flex-wrap:wrap;justify-content:flex-end}.heading-actions .primary{font-size:12px!important;padding:11px 13px!important}.message-list,.case-panel{padding:18px 16px}.case-fields{grid-template-columns:1fr}.message-action{margin-left:0}}
 .heading-actions button{white-space:nowrap}
 .modal ::placeholder{color:#a0ada1}
+
+.badge-awaiting_review{background:#f2eff8;color:#7b5a9c}.badge-validated{background:#e6f3e9;color:#3b8c60}.badge-refused{background:#fff2ed;color:#ad4b2b}
+.case-pending-list .pending-decision_warning{color:#ad772e}
+.decision-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 22px;margin:18px 0 0}.decision-grid dt{font-size:10px;font-weight:800;letter-spacing:1px;color:#94a397;text-transform:uppercase;margin-bottom:6px}
+.decision-grid dd{margin:0;font-size:13px;color:#2c4232;line-height:1.6}.decision-grid dd small{display:block;font-size:11px;color:#87958a;line-height:1.4;margin-top:4px}.decision-grid .badge{margin-right:4px}
+small.competence-ok{color:#3b8c60!important}.competence-warning{color:#ad772e!important}.decision-history{margin-top:22px;border-top:1px solid #eef1ec;padding-top:18px}.decision-history .version-head .badge{padding:4px 7px}
+.decision-evidence{font-style:italic}
+.choice{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px 18px}.choice legend{font-size:11px;font-weight:700;color:#4e6655;margin-bottom:8px;padding:0}.modal .choice label,.modal label.confirm{display:flex;align-items:center;gap:8px;font-weight:600;font-size:12px}
+.modal .choice input,.modal .confirm input{width:auto;accent-color:#2e663e}
+.reason-filters{display:flex;flex-wrap:wrap;gap:8px;margin:-8px 0 16px}.chip{border:1px solid #dce6dc;background:#fff;border-radius:20px;padding:7px 12px;font-size:11px;font-weight:700;color:#54705a}.chip strong{margin-left:4px;color:#2c4232}
+.chip-active{background:#2e663e;border-color:#2e663e;color:#fff}.chip-active strong{color:#fff}
+.reason-cell{white-space:normal;min-width:240px}.reason{display:block;font-size:11px;line-height:1.5;color:#647468}.reason-missing_data,.reason-media_failed{color:#ad4b2b}.reason-decision_warning{color:#ad772e}
+@media(max-width:760px){.decision-grid{grid-template-columns:1fr}}

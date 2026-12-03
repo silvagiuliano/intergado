@@ -3,17 +3,21 @@ package br.com.intergado.purchases;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -26,36 +30,41 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Cases built from messages: a type, versioned fields and the messages used as evidence.
  * Versions are never changed; a correction adds one. The status is derived from the current version and the
- * evidence, so it cannot drift from the data. Decisions and reviews (step 4) will add the later statuses.
+ * evidence, decisions and reviews, so it cannot drift from the data.
  */
 @Service
 public class CaseService {
     public enum Kind { TEXT, LONG_TEXT, MONEY, DATE }
 
-    public record FieldDef(String name, String label, Kind kind, boolean required, int max, String help) {}
+    /** relevant: a change in this field invalidates the decision (value or scope); any change needs a new review. */
+    public record FieldDef(String name, String label, Kind kind, boolean required, boolean relevant, int max, String help) {}
 
     public enum CaseType {
-        PAYMENT("AP", "Aprovação de pagamento", List.of(
-            new FieldDef("description", "Descrição", Kind.LONG_TEXT, true, 500, "O que está sendo pago."),
-            new FieldDef("amount", "Valor (R$)", Kind.MONEY, true, 0, null),
-            new FieldDef("payee", "Favorecido", Kind.TEXT, true, 200, "Quem recebe o pagamento."),
-            new FieldDef("destination", "Destino / base", Kind.TEXT, true, 200, "Fazenda, obra ou base a que a despesa pertence."),
-            new FieldDef("dueDate", "Vencimento", Kind.DATE, false, 0, null),
-            new FieldDef("document", "Documento", Kind.TEXT, false, 200,
+        PAYMENT("AP", "Aprovação de pagamento", "AUTHORIZE_PAYMENT", List.of(
+            new FieldDef("description", "Descrição", Kind.LONG_TEXT, true, true, 500, "O que está sendo pago."),
+            new FieldDef("amount", "Valor (R$)", Kind.MONEY, true, true, 0, null),
+            new FieldDef("payee", "Favorecido", Kind.TEXT, true, true, 200, "Quem recebe o pagamento."),
+            new FieldDef("destination", "Destino / base", Kind.TEXT, true, true, 200,
+                "Fazenda, obra ou base a que a despesa pertence. É comparado com o escopo da matriz de alçadas."),
+            new FieldDef("dueDate", "Vencimento", Kind.DATE, false, false, 0, null),
+            new FieldDef("document", "Documento", Kind.TEXT, false, false, 200,
                 "Nota, boleto ou \"sem nota\". Serviço sem nota segue com a evidência da conversa; falta de nota não é recusa."),
-            new FieldDef("factDate", "Data do fato", Kind.DATE, false, 0, "Quando a despesa ocorreu, se diferente da data da mensagem."),
-            new FieldDef("notes", "Observações", Kind.LONG_TEXT, false, 2000, null))),
+            new FieldDef("factDate", "Data do fato", Kind.DATE, false, false, 0, "Quando a despesa ocorreu, se diferente da data da mensagem."),
+            new FieldDef("notes", "Observações", Kind.LONG_TEXT, false, false, 2000, null))),
         // Accepted by the tables; their fields come with flows 2 and 3.
-        HERD("OC", "Ocorrência do rebanho", List.of()),
-        PURCHASE("CO", "Compra / cotação", List.of());
+        HERD("OC", "Ocorrência do rebanho", "CONFIRM_OCCURRENCE", List.of()),
+        PURCHASE("CO", "Compra / cotação", "CHOOSE_QUOTE", List.of());
 
         final String prefix;
         final String label;
+        /** What an approval authorizes. A purchase approval is not a payment approval. */
+        final String action;
         final List<FieldDef> fields;
 
-        CaseType(String prefix, String label, List<FieldDef> fields) {
+        CaseType(String prefix, String label, String action, List<FieldDef> fields) {
             this.prefix = prefix;
             this.label = label;
+            this.action = action;
             this.fields = fields;
         }
 
@@ -66,18 +75,35 @@ public class CaseService {
 
     public record TypeView(String key, String label, String prefix, boolean available, List<FieldDef> fields) {}
 
-    public enum Status { AWAITING_DATA, AWAITING_DECISION }
+    /**
+     * VALIDATED needs, for the current version, an approval in force and a review. REFUSED is an outcome, not a pending.
+     * Missing data comes first: no decision makes an incomplete record valid.
+     */
+    public enum Status { AWAITING_DATA, AWAITING_DECISION, AWAITING_REVIEW, REFUSED, VALIDATED }
 
-    /** Why the case is not done yet, in words the panel and the agent can show as they are. */
+    public enum Result { APPROVED, REFUSED, CANCELLED }
+
+    /** Why the case is not done yet, in words the panel and the agent can show as they are. DECISION_WARNING does not block. */
     public record Pending(String code, String detail) {}
 
+    public record Decision(long id, int version, String action, String result, String authorName, String authorPhone,
+                           Long approverId, String competence, String competenceNote, Long evidenceMessageId,
+                           String decidedAt, String note, String recordedAt, String recordedBy) {}
+
+    public record Review(long id, int version, String reviewedBy, String reviewedAt, String note) {}
+
+    /** decision: the one in force for the current version (null when none); review: the review of the current version. */
     public record Summary(long id, String code, String type, String status, List<Pending> pending, int version,
                           Map<String, String> fields, String assignee, int messageCount, String createdAt, String createdBy,
-                          String updatedAt, String updatedBy) {}
+                          String updatedAt, String updatedBy, Decision decision, Review review) {}
 
     public record Version(int version, Map<String, String> fields, String reason, String createdAt, String createdBy) {}
 
-    public record Detail(Summary summary, List<Version> versions, List<MessageStore.MessageEvent> messages) {}
+    public record Detail(Summary summary, List<Version> versions, List<MessageStore.MessageEvent> messages,
+                         List<Decision> decisions, List<Review> reviews) {}
+
+    public record DecisionInput(Integer version, String result, Long approverId, String authorName, Long evidenceMessageId,
+                                Instant decidedAt, String note) {}
 
     private static final TypeReference<LinkedHashMap<String, String>> FIELDS = new TypeReference<>() {};
     private static final int MAX_LIST = 500;
@@ -85,11 +111,13 @@ public class CaseService {
     private final JdbcTemplate jdbc;
     private final JsonMapper json;
     private final MessageStore messages;
+    private final ApproverService approvers;
 
-    public CaseService(JdbcTemplate jdbc, JsonMapper json, MessageStore messages) {
+    public CaseService(JdbcTemplate jdbc, JsonMapper json, MessageStore messages, ApproverService approvers) {
         this.jdbc = jdbc;
         this.json = json;
         this.messages = messages;
+        this.approvers = approvers;
     }
 
     public static List<TypeView> types() {
@@ -178,17 +206,130 @@ public class CaseService {
         params.add(MAX_LIST);
         List<Summary> cases = jdbc.query(SELECT + where + " ORDER BY c.updated_at DESC, c.id DESC LIMIT ?",
             this::mapSummary, params.toArray());
-        Map<Long, Map<String, Integer>> media = mediaByCase(null);
-        return cases.stream().map(c -> withPending(c, media.getOrDefault(c.id(), Map.of())))
+        Facts facts = facts(null);
+        return cases.stream().map(c -> withState(c, facts))
             .filter(c -> blank(status) == null || c.status().equals(status)).toList();
     }
 
     public Detail get(long id) {
-        Summary summary = withPending(summary(id), mediaByCase(id).getOrDefault(id, Map.of()));
-        List<Version> versions = jdbc.query("SELECT * FROM case_versions WHERE case_id = ? ORDER BY version DESC",
-            (rs, row) -> new Version(rs.getInt("version"), parse(rs.getString("fields_json")), rs.getString("reason"),
-                rs.getString("created_at"), rs.getString("created_by")), id);
-        return new Detail(summary, versions, messages.forCase(id));
+        Summary base = summary(id);
+        Facts facts = facts(id);
+        return new Detail(withState(base, facts), facts.versions().getOrDefault(id, List.of()), messages.forCase(id),
+            newestFirst(facts.decisions().getOrDefault(id, List.of())), newestFirst(facts.reviews().getOrDefault(id, List.of())));
+    }
+
+    /**
+     * Records a business decision on the current version. The author is a rule of the matrix, a name, or the sender of
+     * the evidence message, which must already be linked to the case. CANCELLED withdraws the decision in force.
+     */
+    @Transactional
+    public Detail decide(long id, DecisionInput input, String by) {
+        Detail detail = get(id);
+        Summary current = detail.summary();
+        requireCurrent(current, input.version());
+        Result result;
+        try {
+            result = Result.valueOf(String.valueOf(input.result()).trim().toUpperCase());
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("Resultado inválido: use APPROVED, REFUSED ou CANCELLED.");
+        }
+        if (result == Result.CANCELLED && current.decision() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Não há decisão vigente para cancelar.");
+        }
+        MessageStore.MessageEvent evidence = null;
+        if (input.evidenceMessageId() != null) {
+            evidence = detail.messages().stream().filter(m -> m.id() == input.evidenceMessageId()).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("A mensagem de evidência precisa estar vinculada ao caso."));
+        }
+        ApproverService.Approver chosen = input.approverId() == null ? null : approvers.find(input.approverId())
+            .filter(ApproverService.Approver::active)
+            .orElseThrow(() -> new IllegalArgumentException("Regra de alçada não encontrada ou inativa."));
+        String name = blank(input.authorName());
+        if (name == null && chosen != null) name = chosen.name();
+        if (name == null && evidence != null) name = evidence.senderName() != null ? evidence.senderName() : evidence.sender().split("@")[0];
+        if (name == null) throw new IllegalArgumentException("Informe quem decidiu: uma pessoa da matriz, um nome ou a mensagem com a decisão.");
+        if (name.length() > 100) throw new IllegalArgumentException("Nome de quem decidiu: até 100 caracteres.");
+        String note = blank(input.note());
+        if (note != null && note.length() > 500) throw new IllegalArgumentException("Observação: até 500 caracteres.");
+        // The sender of the evidence identifies the person; our own number (account) is never the decision author.
+        String phone = evidence != null && !evidence.sender().equals(evidence.account()) ? evidence.sender().split("@")[0]
+            : chosen != null ? chosen.phone() : null;
+        CaseType type = CaseType.valueOf(current.type());
+        ApproverService.Check check = approvers.check(type, current.fields(), chosen, phone, name);
+        Instant decidedAt = input.decidedAt() != null ? input.decidedAt()
+            : evidence != null ? Instant.parse(evidence.messageAt()) : Instant.now();
+        jdbc.update("""
+            INSERT INTO decisions (case_id, version, action, result, author_name, author_phone, approver_id, competence,
+              competence_note, evidence_message_id, decided_at, note, recorded_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, id, current.version(), type.action, result.name(), name, phone, chosen == null ? null : chosen.id(),
+            check.competence().name(), check.note(), evidence == null ? null : evidence.id(),
+            MessageStore.TIMESTAMP.format(decidedAt), note, by);
+        touch(id, by);
+        return get(id);
+    }
+
+    /** The logged user confirms that fields and evidence of the current version are right. One review per version. */
+    @Transactional
+    public Detail review(long id, Integer version, String note, String by) {
+        Summary current = get(id).summary();
+        requireCurrent(current, version);
+        if (Status.AWAITING_DATA.name().equals(current.status())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Complete os dados obrigatórios antes de revisar.");
+        }
+        if (current.review() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "A versão " + current.version() + " já foi revisada por " + current.review().reviewedBy() + ".");
+        }
+        String text = blank(note);
+        if (text != null && text.length() > 500) throw new IllegalArgumentException("Observação: até 500 caracteres.");
+        jdbc.update("INSERT INTO reviews (case_id, version, reviewed_by, note) VALUES (?, ?, ?, ?)", id, current.version(), by, text);
+        touch(id, by);
+        return get(id);
+    }
+
+    private static void requireCurrent(Summary current, Integer version) {
+        if (version == null || version != current.version()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "O caso está na versão " + current.version() + ". Recarregue antes de registrar.");
+        }
+    }
+
+    /** Versions (newest first), decisions and reviews (oldest first) and attachment counts of one case, or of all. */
+    private record Facts(Map<Long, List<Version>> versions, Map<Long, List<Decision>> decisions,
+                         Map<Long, List<Review>> reviews, Map<Long, Map<String, Integer>> media) {}
+
+    private Facts facts(Long id) {
+        Map<Long, List<Version>> versions = group(jdbc.query(
+            "SELECT * FROM case_versions WHERE (? IS NULL OR case_id = ?) ORDER BY case_id, version DESC",
+            (rs, row) -> Map.entry(rs.getLong("case_id"), new Version(rs.getInt("version"), parse(rs.getString("fields_json")),
+                rs.getString("reason"), rs.getString("created_at"), rs.getString("created_by"))), id, id));
+        Map<Long, List<Decision>> decisions = group(jdbc.query(
+            "SELECT * FROM decisions WHERE (? IS NULL OR case_id = ?) ORDER BY case_id, id",
+            (rs, row) -> Map.entry(rs.getLong("case_id"), new Decision(rs.getLong("id"), rs.getInt("version"), rs.getString("action"),
+                rs.getString("result"), rs.getString("author_name"), rs.getString("author_phone"), nullableLong(rs, "approver_id"),
+                rs.getString("competence"), rs.getString("competence_note"), nullableLong(rs, "evidence_message_id"),
+                rs.getString("decided_at"), rs.getString("note"), rs.getString("recorded_at"), rs.getString("recorded_by"))), id, id));
+        Map<Long, List<Review>> reviews = group(jdbc.query(
+            "SELECT * FROM reviews WHERE (? IS NULL OR case_id = ?) ORDER BY case_id, id",
+            (rs, row) -> Map.entry(rs.getLong("case_id"), new Review(rs.getLong("id"), rs.getInt("version"),
+                rs.getString("reviewed_by"), rs.getString("reviewed_at"), rs.getString("note"))), id, id));
+        return new Facts(versions, decisions, reviews, mediaByCase(id));
+    }
+
+    private static <T> List<T> newestFirst(List<T> oldestFirst) {
+        List<T> copy = new ArrayList<>(oldestFirst);
+        Collections.reverse(copy);
+        return copy;
+    }
+
+    private static <T> Map<Long, List<T>> group(List<Map.Entry<Long, T>> rows) {
+        return rows.stream().collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toList())));
+    }
+
+    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
     }
 
     static String code(CaseType type, long id) {
@@ -210,7 +351,7 @@ public class CaseService {
         CaseType type = CaseType.valueOf(rs.getString("type"));
         return new Summary(rs.getLong("id"), code(type, rs.getLong("id")), type.name(), null, List.of(),
             rs.getInt("current_version"), parse(rs.getString("fields_json")), rs.getString("assignee"), rs.getInt("message_count"),
-            rs.getString("created_at"), rs.getString("created_by"), rs.getString("updated_at"), rs.getString("updated_by"));
+            rs.getString("created_at"), rs.getString("created_by"), rs.getString("updated_at"), rs.getString("updated_by"), null, null);
     }
 
     /** Attachment counts by status in the evidence of each case (one case, or all when id is null). */
@@ -228,8 +369,26 @@ public class CaseService {
         return result;
     }
 
-    private Summary withPending(Summary c, Map<String, Integer> media) {
+    private Summary withState(Summary c, Facts facts) {
         CaseType type = CaseType.valueOf(c.type());
+        Map<String, Integer> media = facts.media().getOrDefault(c.id(), Map.of());
+        List<Version> versions = facts.versions().getOrDefault(c.id(), List.of());
+        List<Decision> decisions = facts.decisions().getOrDefault(c.id(), List.of());
+        Review review = facts.reviews().getOrDefault(c.id(), List.of()).stream()
+            .filter(r -> r.version() == c.version()).findFirst().orElse(null);
+
+        // A decision holds for the versions with the same value and scope as the current one, back to the last change.
+        Map<String, String> relevant = relevant(type, c.fields());
+        Set<Integer> sameScope = new HashSet<>();
+        for (Version v : versions) {
+            if (v.version() > c.version()) continue;
+            if (!relevant(type, v.fields()).equals(relevant)) break;
+            sameScope.add(v.version());
+        }
+        Decision last = decisions.stream().filter(d -> sameScope.contains(d.version())).reduce((a, b) -> b).orElse(null);
+        Decision inForce = last == null || Result.CANCELLED.name().equals(last.result()) ? null : last;
+        boolean outdated = decisions.stream().anyMatch(d -> !sameScope.contains(d.version()));
+
         List<Pending> pending = new ArrayList<>();
         List<String> missing = type.fields.stream().filter(f -> f.required() && !c.fields().containsKey(f.name()))
             .map(f -> f.label().replace(" (R$)", "").toLowerCase()).toList();
@@ -240,10 +399,35 @@ public class CaseService {
         if (media.getOrDefault("PENDING", 0) > 0) {
             pending.add(new Pending("MEDIA_PENDING", media.get("PENDING") + " anexo(s) aguardando download"));
         }
-        Status status = missing.isEmpty() ? Status.AWAITING_DECISION : Status.AWAITING_DATA;
-        if (status == Status.AWAITING_DECISION) pending.add(new Pending("AWAITING_DECISION", "Nenhuma decisão registrada"));
+
+        Status status;
+        if (!missing.isEmpty()) {
+            status = Status.AWAITING_DATA;
+        } else if (inForce == null) {
+            status = Status.AWAITING_DECISION;
+            String why = last != null ? "Decisão cancelada; falta nova decisão"
+                : outdated ? "Valor ou escopo mudou depois da última decisão; falta decisão para a versão " + c.version()
+                : "Nenhuma decisão registrada";
+            pending.add(new Pending("AWAITING_DECISION", why));
+        } else if (Result.REFUSED.name().equals(inForce.result())) {
+            status = Status.REFUSED;
+        } else if (review == null) {
+            status = Status.AWAITING_REVIEW;
+            pending.add(new Pending("AWAITING_REVIEW", "Aprovado por " + inForce.authorName() + "; falta a revisão da versão " + c.version()));
+        } else {
+            status = Status.VALIDATED;
+        }
+        if (inForce != null && Result.APPROVED.name().equals(inForce.result()) && !"MATCH".equals(inForce.competence())) {
+            pending.add(new Pending("DECISION_WARNING", "Aviso: " + inForce.competenceNote()));
+        }
         return new Summary(c.id(), c.code(), c.type(), status.name(), pending, c.version(), c.fields(), c.assignee(),
-            c.messageCount(), c.createdAt(), c.createdBy(), c.updatedAt(), c.updatedBy());
+            c.messageCount(), c.createdAt(), c.createdBy(), c.updatedAt(), c.updatedBy(), inForce, review);
+    }
+
+    private static Map<String, String> relevant(CaseType type, Map<String, String> fields) {
+        Map<String, String> result = new HashMap<>();
+        for (FieldDef f : type.fields) if (f.relevant() && fields.get(f.name()) != null) result.put(f.name(), fields.get(f.name()));
+        return result;
     }
 
     /** Keeps only known fields, in definition order, with money as 1234.50 and dates as ISO; blank values are dropped. */

@@ -104,9 +104,13 @@ Precisa de mensagens capturadas: `INGEST_TOKEN` no `.env`, uma conversa autoriza
 3. Em **Corrigir campos**, preencha favorecido e destino. Sem motivo, o salvamento é recusado. Com motivo, a situação passa a **Aguardando decisão** e o **Histórico de versões** mostra a versão 2 com os campos alterados.
 4. Edite uma das mensagens no WhatsApp. A edição aparece no caso, abaixo da original, e não volta para a Entrada.
 5. Em **Desvincular**, confirme: a mensagem volta para a Entrada.
+6. Como `ADMIN`, abra **Alçadas** e crie uma regra para quem aprova pagamentos, com o telefone usado no grupo e um limite acima do valor do caso.
+7. No caso, peça a aprovação no grupo e vincule a resposta. Em **Registrar decisão**, escolha **Aprovado** e a mensagem da resposta. A decisão aparece como dentro da alçada e a situação passa a **Aguardando revisão**.
+8. Em **Registrar revisão**, confirme que conferiu campos e evidências. O caso fica **Validado**.
+9. Corrija o valor (com motivo). A decisão deixa de valer e o caso volta para **Aguardando decisão**. Registre outra aprovação por alguém fora da matriz: a decisão vale, mas o caso aparece em **Pendências** com **Aviso de alçada**.
 
 ## O que avaliar nesta versão
 
 Observe clareza dos indicadores, nomes das categorias e status, facilidade de localizar uma compra, dados necessários no cadastro e fluxo real de aprovação da fazenda. Registre também quais campos precisam identificar fazenda, pasto, produto e responsável para integrar futuramente as planilhas.
 
-IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que viram casos de pagamento com campos versionados e evidências. Decisão, revisão, alçadas, a pergunta pelo WhatsApp, o sinal de duplicidade, a execução financeira e a importação de conversas exportadas ainda não existem.
+IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que viram casos de pagamento com decisão, revisão e aviso de alçada. A pergunta pelo WhatsApp, o sinal de duplicidade, a execução financeira e a importação de conversas exportadas ainda não existem.

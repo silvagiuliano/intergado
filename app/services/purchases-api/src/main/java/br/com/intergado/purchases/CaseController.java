@@ -41,6 +41,8 @@ public class CaseController {
 
     public record LinkInput(@NotNull @Size(min = 1, max = 100) List<Long> messageIds) {}
 
+    public record ReviewInput(@NotNull Integer version, @Size(max = 500) String note) {}
+
     @GetMapping("/types")
     public List<CaseService.TypeView> types() {
         return CaseService.types();
@@ -75,6 +77,18 @@ public class CaseController {
     @DeleteMapping("/{id}/messages/{messageId}")
     public CaseService.Detail unlink(@PathVariable long id, @PathVariable long messageId, HttpServletRequest request) {
         return cases.unlink(id, messageId, user(request));
+    }
+
+    /** A decision taken by someone (usually on WhatsApp) and recorded here by an operator. */
+    @PostMapping("/{id}/decisions")
+    public CaseService.Detail decide(@PathVariable long id, @RequestBody CaseService.DecisionInput input, HttpServletRequest request) {
+        return cases.decide(id, input, user(request));
+    }
+
+    /** The logged user confirms fields and evidence of the current version. */
+    @PostMapping("/{id}/reviews")
+    public CaseService.Detail review(@PathVariable long id, @Valid @RequestBody ReviewInput input, HttpServletRequest request) {
+        return cases.review(id, input.version(), input.note(), user(request));
     }
 
     private static String user(HttpServletRequest request) {
