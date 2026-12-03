@@ -167,7 +167,7 @@ O Quarkus exige Maven 3.9 ou superior. `./dev-quarkus.sh` usa o Maven Wrapper do
 | GET | `/api/messages` | Mensagens gravadas (`OPERADOR`) |
 | GET/POST | `/api/integrations/ingest-chats` | Conversas autorizadas para captura (`ADMIN`) |
 | POST | `/api/ingest/evolution/webhook` | Webhook do Evolution, com o mesmo token; ativado por `POST /api/integrations/evolution/webhook` (`ADMIN`) |
-| GET/POST | `/api/cases` | Casos de aprovação de pagamento; `PUT /api/cases/{id}` cria versão nova, `/api/cases/{id}/messages` vincula evidências, `/decisions` e `/reviews` registram decisão e revisão, `/ask` pergunta no WhatsApp (escrita a partir de `OPERADOR`) |
+| GET/POST | `/api/cases` | Casos de aprovação de pagamento; `PUT /api/cases/{id}` cria versão nova, `/api/cases/{id}/messages` vincula evidências, `/decisions` e `/reviews` registram decisão e revisão, `/ask` pergunta no WhatsApp, `/execution` registra lançado, pago, baixado e conciliado, `/flags/review` confere sinal de duplicidade (escrita a partir de `OPERADOR`) |
 | GET/POST/PUT | `/api/approvers` | Matriz de alçadas (leitura a partir de `OPERADOR`, escrita só `ADMIN`) |
 | GET | `/api/messages/attachments/{id}/file` | Anexo baixado para `MEDIA_DIR`; `POST .../retry` devolve à fila um anexo com falha (`OPERADOR`) |
 | GET | `/api/farms` | Lista fazendas e seus saldos datados |

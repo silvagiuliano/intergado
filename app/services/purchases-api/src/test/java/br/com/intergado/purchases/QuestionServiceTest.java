@@ -64,7 +64,7 @@ class QuestionServiceTest {
         jdbc = new JdbcTemplate(new SingleConnectionDataSource("jdbc:sqlite:" + dir.resolve("test.db"), true));
         new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(jdbc.getDataSource());
         messages = new MessageStore(jdbc);
-        cases = new CaseService(jdbc, JsonMapper.builder().build(), messages, new ApproverService(jdbc));
+        cases = new CaseService(jdbc, JsonMapper.builder().build(), messages, new ApproverService(jdbc), new DuplicateService(jdbc));
         evolution = new FakeEvolution();
         questions = new QuestionService(jdbc, cases, messages, evolution);
         messages.saveChat("evolution", GROUP, "Pagamentos", true, "admin@example.com");

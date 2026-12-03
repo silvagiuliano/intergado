@@ -111,9 +111,12 @@ Precisa de mensagens capturadas: `INGEST_TOKEN` no `.env`, uma conversa autoriza
 10. Com o WhatsApp conectado, abra um caso com os dados completos e clique em **Perguntar no WhatsApp**. Escolha o grupo e envie. A pergunta chega no grupo e aparece em **Evidências** como "Esta conta (app)".
 11. No celular, responda à pergunta citando a mensagem (segurar e tocar em **Responder**). A resposta entra no caso, não aparece na Entrada e gera **Resposta recebida** em Pendências. Uma resposta sem citar a pergunta vai para a Entrada.
 12. Em **Perguntas no WhatsApp**, use **Registrar decisão com esta resposta**. A resposta fica como "já considerada" e sai das pendências.
+13. Mande o mesmo PDF duas vezes no grupo. Na Entrada, a segunda cópia mostra "mesmo arquivo em AP-…" depois que a primeira estiver num caso. Crie um caso com a segunda: os dois casos mostram o sinal de duplicidade. Em **Marcar como conferido**, escreva o que conferiu; o sinal some das pendências dos dois.
+14. Num caso validado, use **Registrar execução**: registre **Pago** com a referência do PIX e depois **Lançado** com o número do Realtec, nessa ordem. Sem mensagem nem referência, o registro é recusado. Em **Desfazer**, informe o motivo: o registro fica riscado no histórico.
+15. Num caso ainda não validado, registre **Pago**: a observação passa a ser obrigatória e o caso ganha **Execução sem validação** em Pendências.
 
 ## O que avaliar nesta versão
 
 Observe clareza dos indicadores, nomes das categorias e status, facilidade de localizar uma compra, dados necessários no cadastro e fluxo real de aprovação da fazenda. Registre também quais campos precisam identificar fazenda, pasto, produto e responsável para integrar futuramente as planilhas.
 
-IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que viram casos de pagamento com decisão, revisão e aviso de alçada; do caso, o app pergunta no grupo e reconhece a resposta que cita a pergunta. O sinal de duplicidade, a execução financeira e a importação de conversas exportadas ainda não existem.
+IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que viram casos de pagamento com decisão, revisão e aviso de alçada; do caso, o app pergunta no grupo e reconhece a resposta que cita a pergunta. Arquivos iguais geram sinal de duplicidade, e a execução financeira é registrada no caso. A importação de conversas exportadas ainda não existe.

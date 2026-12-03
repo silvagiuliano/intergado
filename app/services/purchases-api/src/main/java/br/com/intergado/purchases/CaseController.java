@@ -29,10 +29,14 @@ import org.springframework.web.server.ResponseStatusException;
 public class CaseController {
     private final CaseService cases;
     private final QuestionService questions;
+    private final ExecutionService executions;
+    private final DuplicateService duplicates;
 
-    public CaseController(CaseService cases, QuestionService questions) {
+    public CaseController(CaseService cases, QuestionService questions, ExecutionService executions, DuplicateService duplicates) {
         this.cases = cases;
         this.questions = questions;
+        this.executions = executions;
+        this.duplicates = duplicates;
     }
 
     public record CreateInput(@NotBlank String type, Map<String, String> fields, @Size(max = 500) String reason,
@@ -44,6 +48,11 @@ public class CaseController {
     public record LinkInput(@NotNull @Size(min = 1, max = 100) List<Long> messageIds) {}
 
     public record ReviewInput(@NotNull Integer version, @Size(max = 500) String note) {}
+
+    public record VoidInput(@NotBlank @Size(max = 500) String reason) {}
+
+    /** otherCaseId null: the file repeated inside this case. */
+    public record FlagReviewInput(@NotBlank @Size(max = 64) String sha256, Long otherCaseId, @NotBlank @Size(max = 500) String note) {}
 
     public record AskInput(@NotNull Integer version, @NotBlank @Size(max = 200) String chatId) {}
 
@@ -105,6 +114,26 @@ public class CaseController {
     @PostMapping("/{id}/ask")
     public CaseService.Detail ask(@PathVariable long id, @Valid @RequestBody AskInput input, HttpServletRequest request) {
         return questions.ask(id, input.version(), input.chatId(), user(request));
+    }
+
+    /** A step of the financial follow-up, confirmed by someone with evidence. */
+    @PostMapping("/{id}/execution")
+    public CaseService.Detail execute(@PathVariable long id, @RequestBody ExecutionService.Input input, HttpServletRequest request) {
+        return executions.record(id, input, user(request));
+    }
+
+    @PostMapping("/{id}/execution/{eventId}/void")
+    public CaseService.Detail voidExecution(@PathVariable long id, @PathVariable long eventId, @Valid @RequestBody VoidInput input,
+                                           HttpServletRequest request) {
+        return executions.voidEvent(id, eventId, input.reason(), user(request));
+    }
+
+    /** Someone looked at a duplicate signal and says what they found; nothing is merged or removed. */
+    @PostMapping("/{id}/flags/review")
+    public CaseService.Detail reviewFlag(@PathVariable long id, @Valid @RequestBody FlagReviewInput input, HttpServletRequest request) {
+        cases.get(id);
+        duplicates.review(id, input.sha256(), input.otherCaseId(), input.note(), user(request));
+        return cases.get(id);
     }
 
     private static String user(HttpServletRequest request) {

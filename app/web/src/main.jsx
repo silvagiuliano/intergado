@@ -465,18 +465,20 @@ function useRetry(reload, fail) {
   return { retry, busy }
 }
 
-function AttachmentLine({ attachment: a, canOpen, onRetry, busy }) {
+function AttachmentLine({ attachment: a, canOpen, onRetry, busy, caseId }) {
   const name = a.fileName || kindLabels[a.kind] || 'Arquivo'
+  const elsewhere = (a.sameFileCases || []).filter(ref => ref.id !== caseId)
   return <li className={`attachment attachment-${a.status.toLowerCase()}`}>
     <span className="attachment-kind">{kindLabels[a.kind] || a.kind}</span>
     {a.status === 'AVAILABLE' && canOpen ? <a href={`/api/messages/attachments/${a.id}/file`}>{name}</a> : <span>{name}</span>}
     {a.status === 'PENDING' && <small>aguardando download{a.attempts ? ` · ${a.attempts} tentativa(s) com falha` : ''}</small>}
     {a.status === 'FAILED' && <small className="attachment-error" title={a.error}>falhou: {a.error}</small>}
     {a.status === 'FAILED' && onRetry && <button type="button" className="link-button" disabled={busy} onClick={() => onRetry(a)}>Tentar de novo</button>}
+    {elsewhere.length > 0 && <small className="same-file">mesmo arquivo em {elsewhere.map((ref, i) => <span key={ref.id}>{i > 0 && ', '}<a href={`#casos/${ref.id}`}>{ref.code}</a></span>)}</small>}
   </li>
 }
 
-function MessageCard({ message: m, names = {}, selected, onSelect, canOpen, onRetry, busy, actions }) {
+function MessageCard({ message: m, names = {}, selected, onSelect, canOpen, onRetry, busy, actions, caseId }) {
   const author = m.sender === m.account ? 'Esta conta (app)' : person(m.senderName || names[m.sender], m.sender)
   return <article className={`message${m.eventType === 'DELETE' ? ' message-deleted' : ''}${selected ? ' message-selected' : ''}`}>
     {onSelect && <input type="checkbox" checked={selected} onChange={onSelect} aria-label={`Selecionar mensagem de ${author}`}/>}
@@ -491,7 +493,7 @@ function MessageCard({ message: m, names = {}, selected, onSelect, canOpen, onRe
       </div>
       {m.text && <p className="message-text">{m.text}</p>}
       {m.eventType === 'DELETE' && <p className="message-text muted">Apagada no WhatsApp. O conteúdo original continua no registro anterior.</p>}
-      {m.attachments.length > 0 && <ul className="attachments">{m.attachments.map(a => <AttachmentLine key={a.id} attachment={a} canOpen={canOpen} onRetry={onRetry} busy={busy}/>)}</ul>}
+      {m.attachments.length > 0 && <ul className="attachments">{m.attachments.map(a => <AttachmentLine key={a.id} attachment={a} canOpen={canOpen} onRetry={onRetry} busy={busy} caseId={caseId}/>)}</ul>}
     </div>
   </article>
 }
@@ -660,6 +662,20 @@ function CaseDetail({ id, user, onExpired }) {
   }
   useEffect(() => { load() }, [id])
   const { retry, busy } = useRetry(load, fail)
+  async function reviewFlag(flag) {
+    const note = window.prompt(flag.otherCaseId === Number(id)
+      ? `O arquivo ${flag.fileName || ''} aparece em mais de uma mensagem deste caso. O que você conferiu? (ex.: reenvio do mesmo boleto)`
+      : `O arquivo ${flag.fileName || ''} também está em ${flag.otherCode}. O que você conferiu? (ex.: despesas diferentes, parcelas)`)
+    if (note === null) return
+    try { setError(''); setDetail(await postJson(`/api/cases/${id}/flags/review`, { sha256: flag.sha256, otherCaseId: flag.otherCaseId, note })) }
+    catch (e) { fail(e) }
+  }
+  async function voidExecution(event) {
+    const reason = window.prompt(`Desfazer "${executionLabels[event.kind]}" de ${isoDate(event.occurredOn)}? O registro continua no histórico. Motivo:`)
+    if (reason === null) return
+    try { setError(''); setDetail(await postJson(`/api/cases/${id}/execution/${event.id}/void`, { reason })) }
+    catch (e) { fail(e) }
+  }
   async function unlink(message) {
     if (!window.confirm('Tirar esta mensagem da evidência do caso? Ela volta para a Entrada, e o vínculo removido fica registrado.')) return
     try { setError(''); setDetail(await readJson(`/api/cases/${id}/messages/${message.id}`, { method: 'DELETE' })) }
@@ -681,9 +697,11 @@ function CaseDetail({ id, user, onExpired }) {
     <section className="panel case-panel">
       <div className="panel-head"><div><h2>Situação</h2><p>{c.status === 'VALIDATED' ? 'Aprovado e revisado na versão atual.' : c.status === 'REFUSED' ? 'Recusa registrada. Uma correção de valor ou escopo pede nova decisão.' : 'O que falta para o caso seguir.'}</p></div><CaseStatus summary={c}/></div>
       {c.pending.length > 0 && <ul className="case-pending-list">{c.pending.map(p => <li key={p.code} className={`pending-${p.code.toLowerCase()}`}>{p.detail}</li>)}</ul>}
+      {c.flags.length > 0 && <FlagList summary={c} canEdit={canEdit} onReview={reviewFlag}/>}
     </section>
     <DecisionPanel detail={detail} canEdit={canEdit} onDecide={messageId => { setEvidenceId(messageId || null); setRecording('decision') }}
       onReview={() => setRecording('review')} onAsk={() => setRecording('ask')}/>
+    {c.type === 'PAYMENT' && <ExecutionPanel detail={detail} canEdit={canEdit} onRecord={() => setRecording('execution')} onVoid={voidExecution}/>}
     <section className="panel case-panel">
       <div className="panel-head"><div><h2>Campos da versão {c.version}</h2><p>Valores atuais. As versões anteriores estão no histórico abaixo.</p></div></div>
       <dl className="case-fields">{definition?.fields.map(f => <div key={f.name} className={!c.fields[f.name] && f.required ? 'field-missing' : ''}>
@@ -692,7 +710,7 @@ function CaseDetail({ id, user, onExpired }) {
     <section className="panel message-list">
       <div className="panel-head"><div><h2>Evidências</h2><p>{detail.messages.length ? 'Mensagens vinculadas, em ordem de envio, com edições e exclusões.' : 'Nenhuma mensagem vinculada.'}{canEdit ? ' Para juntar mensagens, use a Entrada.' : ''}</p></div>
         {canEdit && <a className="secondary" href="#entrada">Abrir Entrada</a>}</div>
-      {detail.messages.map(m => <MessageCard key={m.id} message={m} names={names} canOpen={canEdit} onRetry={canEdit ? retry : null} busy={busy}
+      {detail.messages.map(m => <MessageCard key={m.id} message={m} names={names} caseId={c.id} canOpen={canEdit} onRetry={canEdit ? retry : null} busy={busy}
         actions={canEdit && firstOfMessage.has(m.id) ? <button type="button" className="link-button message-action" onClick={() => unlink(m)}>Desvincular</button> : null}/>)}
     </section>
     <section className="panel case-panel">
@@ -707,6 +725,7 @@ function CaseDetail({ id, user, onExpired }) {
         </li>
       })}</ol>
     </section>
+    {recording === 'execution' && <ExecutionForm detail={detail} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
     {recording === 'ask' && <AskForm detail={detail} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
     {recording === 'decision' && <DecisionForm detail={detail} initialMessageId={evidenceId} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
     {recording === 'review' && <ReviewForm detail={detail} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
@@ -716,7 +735,7 @@ function CaseDetail({ id, user, onExpired }) {
 
 const resultLabels = { APPROVED: 'Aprovado', REFUSED: 'Recusado', CANCELLED: 'Cancelada' }
 const resultBadges = { APPROVED: 'badge-validated', REFUSED: 'badge-refused', CANCELLED: 'badge-inactive' }
-const reasonLabels = { MISSING_DATA: 'Falta dado', AWAITING_DECISION: 'Falta decisão', AWAITING_REVIEW: 'Aguardando revisão', MEDIA_FAILED: 'Anexo com falha', MEDIA_PENDING: 'Anexo aguardando download', DECISION_WARNING: 'Aviso de alçada', ANSWER_RECEIVED: 'Resposta recebida' }
+const reasonLabels = { MISSING_DATA: 'Falta dado', AWAITING_DECISION: 'Falta decisão', AWAITING_REVIEW: 'Aguardando revisão', MEDIA_FAILED: 'Anexo com falha', MEDIA_PENDING: 'Anexo aguardando download', DECISION_WARNING: 'Aviso de alçada', ANSWER_RECEIVED: 'Resposta recebida', DUPLICATE_FILE: 'Possível duplicidade', EXECUTION_WARNING: 'Execução sem validação' }
 const openStatuses = ['AWAITING_DATA', 'AWAITING_DECISION', 'AWAITING_REVIEW']
 const describeRule = a => `${a.scope || 'qualquer destino'}, ${a.maxAmount ? `até ${money(a.maxAmount)}` : 'sem limite'}`
 const snippet = (text, size = 70) => !text ? '' : text.length > size ? `${text.slice(0, size)}…` : text
@@ -827,6 +846,87 @@ function DecisionForm({ detail, initialMessageId, onClose, onSaved, onExpired })
   </Modal>
 }
 
+function FlagList({ summary: c, canEdit, onReview }) {
+  return <div className="flags">
+    <h3>Sinais de duplicidade</h3>
+    <p className="muted">Arquivo igual não prova despesa repetida. Nada é juntado nem apagado: confira e registre o que encontrou.</p>
+    <ul>{c.flags.map(f => <li key={`${f.sha256}-${f.otherCaseId}`} className={f.reviewedAt ? 'flag-reviewed' : 'flag-open'}>
+      <span>{f.fileName || 'Arquivo'} · {f.otherCaseId === c.id ? 'enviado mais de uma vez neste caso' : <>também em <a href={`#casos/${f.otherCaseId}`}>{f.otherCode}</a></>}</span>
+      {f.reviewedAt ? <small>Conferido por {f.reviewedBy} em {dateTime(f.reviewedAt)}: {f.note}</small>
+        : canEdit && <button type="button" className="link-button" onClick={() => onReview(f)}>Marcar como conferido</button>}
+    </li>)}</ul>
+  </div>
+}
+
+const executionLabels = { LAUNCHED: 'Lançado', PAID: 'Pago', WRITTEN_OFF: 'Baixado', RECONCILED: 'Conciliado' }
+const executionHelp = { LAUNCHED: 'Lançamento no Realtec', PAID: 'Pagamento feito', WRITTEN_OFF: 'Baixa do título', RECONCILED: 'Conciliação do mês' }
+
+function ExecutionPanel({ detail, canEdit, onRecord, onVoid }) {
+  const c = detail.summary
+  const byId = Object.fromEntries(detail.messages.map(m => [m.id, m]))
+  return <section className="panel case-panel">
+    <div className="panel-head"><div><h2>Execução financeira</h2><p>O que o escritório e quem paga confirmaram, com evidência. Não há ordem obrigatória: pagamento direto pode vir antes do lançamento.</p></div>
+      {canEdit && <button type="button" className="secondary" onClick={onRecord}>Registrar execução</button>}</div>
+    <dl className="execution-grid">{Object.keys(executionLabels).map(kind => {
+      const e = c.execution[kind]
+      return <div key={kind} className={e ? 'execution-done' : ''}><dt>{executionLabels[kind]}</dt>
+        {e ? <dd><strong>{isoDate(e.occurredOn)}</strong> · {e.responsible}</dd> : <dd className="muted">Não informado</dd>}</div>
+    })}</dl>
+    {detail.executions.length > 0 && <ol className="versions decision-history">{detail.executions.map(e => <li key={e.id} className={e.voidedAt ? 'execution-voided' : ''}>
+      <div className="version-head"><span className="badge">{executionLabels[e.kind]}</span><strong>{e.responsible}</strong>
+        <span>em {isoDate(e.occurredOn)} · versão {e.version} · registrado por {e.recordedBy} em {dateTime(e.recordedAt)}</span>
+        {canEdit && !e.voidedAt && <button type="button" className="link-button message-action" onClick={() => onVoid(e)}>Desfazer</button>}</div>
+      {e.reference && <p>Referência: {e.reference}</p>}
+      {e.evidenceMessageId && byId[e.evidenceMessageId] && <p className="decision-evidence">Mensagem: “{snippet(byId[e.evidenceMessageId].text || (byId[e.evidenceMessageId].attachments[0] || {}).fileName, 120)}”</p>}
+      {e.note && <p>{e.note}</p>}
+      {e.voidedAt && <p className="competence-warning">Desfeito por {e.voidedBy} em {dateTime(e.voidedAt)}: {e.voidReason}</p>}
+    </li>)}</ol>}
+  </section>
+}
+
+function ExecutionForm({ detail, onClose, onSaved, onExpired }) {
+  const c = detail.summary
+  const [kind, setKind] = useState(c.execution.LAUNCHED ? (c.execution.PAID ? 'WRITTEN_OFF' : 'PAID') : 'LAUNCHED')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const names = senderNames(detail.messages)
+  const candidates = detail.messages.filter(m => m.eventType !== 'DELETE' && (m.text || m.attachments.length))
+  const validated = c.status === 'VALIDATED'
+  async function submit(event) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setSaving(true); setError('')
+    try {
+      onSaved(await postJson(`/api/cases/${c.id}/execution`, {
+        version: c.version, kind, occurredOn: form.get('occurredOn'), responsible: form.get('responsible'),
+        reference: form.get('reference') || null, evidenceMessageId: form.get('evidence') ? Number(form.get('evidence')) : null,
+        note: form.get('note') || null,
+      }))
+    } catch (e) { e instanceof Unauthorized ? onExpired() : setError(e.message) }
+    finally { setSaving(false) }
+  }
+  return <Modal onClose={onClose} eyebrow={`${c.code} · VERSÃO ${c.version}`} title="Registrar execução"
+    intro="Registre só o que já aconteceu e foi confirmado. O app não lança nem paga nada.">
+    <form onSubmit={submit}>
+      <fieldset className="choice"><legend>Etapa</legend>
+        {Object.keys(executionLabels).map(k => <label key={k} title={executionHelp[k]}><input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)}/> {executionLabels[k]}</label>)}
+      </fieldset>
+      <div className="form-grid">
+        <label>Data<input name="occurredOn" type="date" required max={today()} defaultValue={today()}/></label>
+        <label>Quem fez<input name="responsible" required maxLength="100" placeholder="Ex.: Heloísa"/></label>
+      </div>
+      <label>Mensagem com a evidência<select name="evidence" defaultValue="">
+        <option value="">Nenhuma (informar a referência)</option>
+        {candidates.map(m => <option key={m.id} value={m.id}>{m.sender === m.account ? 'Esta conta' : person(m.senderName || names[m.sender], m.sender)} · {dateTime(m.messageAt)} · {snippet(m.text || m.attachments.map(a => a.fileName || kindLabels[a.kind]).join(', '), 50)}</option>)}
+      </select></label>
+      <label>Referência<input name="reference" maxLength="200" placeholder="Nº do lançamento, do comprovante ou do extrato"/><small className="field-help">Mensagem ou referência: ao menos uma das duas.</small></label>
+      <label>Observação{validated ? ' (opcional)' : ''}<input name="note" maxLength="500" required={!validated} placeholder={validated ? '' : 'Caso ainda não validado: explique (ex.: pagamento direto)'}/></label>
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancelar</button><button type="submit" className="primary" disabled={saving}>{saving ? 'Registrando...' : 'Registrar'}</button></div>
+    </form>
+  </Modal>
+}
+
 function AskForm({ detail, onClose, onSaved, onExpired }) {
   const c = detail.summary
   const [preview, setPreview] = useState(null)
@@ -891,7 +991,7 @@ function Pendencies({ onExpired }) {
   }
   useEffect(() => { load() }, [])
   // Open cases, plus closed ones with an active signal (warning or failed attachment).
-  const open = (items || []).filter(c => openStatuses.includes(c.status) || c.pending.some(p => ['DECISION_WARNING', 'MEDIA_FAILED', 'ANSWER_RECEIVED'].includes(p.code)))
+  const open = (items || []).filter(c => openStatuses.includes(c.status) || c.pending.some(p => ['DECISION_WARNING', 'MEDIA_FAILED', 'ANSWER_RECEIVED', 'DUPLICATE_FILE', 'EXECUTION_WARNING'].includes(p.code)))
   const counts = {}
   for (const c of open) for (const p of c.pending) counts[p.code] = (counts[p.code] || 0) + 1
   const visible = reason === 'ALL' ? open : open.filter(c => c.pending.some(p => p.code === reason))

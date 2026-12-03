@@ -38,8 +38,12 @@ public class MessageStore {
 
     public record Result(Long id, Outcome outcome) {}
 
+    /** sameFileCases: cases whose evidence has a file with the same sha256 (possible duplicate), from any message. */
     public record Attachment(long id, int position, String kind, String mimeType, String fileName, Long sizeBytes,
-                             String sha256, String status, String error, int attempts, String transcription) {}
+                             String sha256, String status, String error, int attempts, String transcription,
+                             List<CaseRef> sameFileCases) {}
+
+    public record CaseRef(long id, String code) {}
 
     /** caseIds: cases this message (any event with the same external id) is linked to. */
     public record MessageEvent(long id, String connector, String account, String chatId, String chatName, String externalId,
@@ -176,6 +180,11 @@ public class MessageStore {
             "SELECT * FROM attachments WHERE message_event_id IN (" + ids + ") ORDER BY message_event_id, position",
             (rs, row) -> Map.entry(rs.getLong("message_event_id"), mapAttachment(rs)))
             .stream().collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toList())));
+        Map<Long, List<CaseRef>> sameFile = sameFileCases(byEvent.values().stream().flatMap(List::stream)
+            .filter(a -> a.sha256() != null).map(a -> String.valueOf(a.id())).collect(Collectors.joining(",")));
+        byEvent.replaceAll((event, list) -> list.stream().map(a -> new Attachment(a.id(), a.position(), a.kind(), a.mimeType(),
+            a.fileName(), a.sizeBytes(), a.sha256(), a.status(), a.error(), a.attempts(), a.transcription(),
+            sameFile.getOrDefault(a.id(), List.of()))).toList());
         Map<Long, List<Long>> cases = jdbc.query("""
             SELECT DISTINCT e.id, cm.case_id FROM message_events e
             JOIN message_events l ON %s
@@ -187,6 +196,22 @@ public class MessageStore {
             e.eventType(), e.sender(), e.senderName(), e.originalAuthor(), e.forwarded(), e.quotedExternalId(),
             e.messageAt(), e.capturedAt(), e.receivedAt(), e.text(), byEvent.getOrDefault(e.id(), List.of()),
             cases.getOrDefault(e.id(), List.of()))).toList();
+    }
+
+    private Map<Long, List<CaseRef>> sameFileCases(String attachmentIds) {
+        if (attachmentIds.isEmpty()) return Map.of();
+        return jdbc.query("""
+            SELECT DISTINCT a.id, c.id AS case_id, c.type FROM attachments a
+            JOIN attachments b ON b.sha256 = a.sha256
+            JOIN message_events eb ON eb.id = b.message_event_id
+            JOIN message_events l ON l.connector = eb.connector AND l.account = eb.account AND l.chat_id = eb.chat_id
+              AND l.external_id = eb.external_id
+            JOIN case_messages cm ON cm.message_event_id = l.id AND cm.unlinked_at IS NULL
+            JOIN cases c ON c.id = cm.case_id
+            WHERE a.id IN (%s) ORDER BY a.id, c.id
+            """.formatted(attachmentIds), (rs, row) -> Map.entry(rs.getLong("id"), new CaseRef(rs.getLong("case_id"),
+                CaseService.code(CaseService.CaseType.valueOf(rs.getString("type")), rs.getLong("case_id")))))
+            .stream().collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toList())));
     }
 
     public List<Chat> chats() {
@@ -265,7 +290,7 @@ public class MessageStore {
         Long sizeBytes = rs.wasNull() ? null : size;
         return new Attachment(rs.getLong("id"), rs.getInt("position"), rs.getString("kind"), rs.getString("mime_type"),
             rs.getString("file_name"), sizeBytes, rs.getString("sha256"), rs.getString("status"),
-            rs.getString("error"), rs.getInt("attempts"), rs.getString("transcription"));
+            rs.getString("error"), rs.getInt("attempts"), rs.getString("transcription"), List.of());
     }
 
     private static String blank(String value) {

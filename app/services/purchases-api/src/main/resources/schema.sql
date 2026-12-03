@@ -234,3 +234,39 @@ CREATE TABLE IF NOT EXISTS case_questions (
 
 CREATE INDEX IF NOT EXISTS idx_case_questions_case ON case_questions(case_id, id);
 CREATE INDEX IF NOT EXISTS idx_message_events_quoted ON message_events(connector, chat_id, quoted_external_id);
+
+-- Sinal de duplicidade (etapa 6): calculado pelo sha256 dos anexos vinculados, nunca gravado. Aqui fica só a conferência
+-- de quem olhou o sinal. other_case_id igual a case_id quer dizer o mesmo arquivo enviado mais de uma vez no mesmo caso.
+CREATE TABLE IF NOT EXISTS flag_reviews (
+  case_id INTEGER NOT NULL REFERENCES cases(id),
+  sha256 TEXT NOT NULL,
+  other_case_id INTEGER NOT NULL REFERENCES cases(id),
+  note TEXT NOT NULL,
+  reviewed_by TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (case_id, sha256, other_case_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON attachments(sha256);
+
+-- Execução financeira (etapa 6): lançado, pago, baixado e conciliado, sem ordem obrigatória. Cada registro tem
+-- responsável e evidência (mensagem vinculada ou referência). Não é apagado: desfazer preenche voided_*.
+CREATE TABLE IF NOT EXISTS execution_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER NOT NULL REFERENCES cases(id),
+  version INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('LAUNCHED','PAID','WRITTEN_OFF','RECONCILED')),
+  occurred_on TEXT NOT NULL,
+  responsible TEXT NOT NULL CHECK (length(responsible) <= 100),
+  reference TEXT CHECK (reference IS NULL OR length(reference) <= 200),
+  evidence_message_id INTEGER REFERENCES message_events(id),
+  note TEXT CHECK (note IS NULL OR length(note) <= 500),
+  recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  recorded_by TEXT NOT NULL,
+  voided_at TEXT,
+  voided_by TEXT,
+  void_reason TEXT,
+  CHECK (evidence_message_id IS NOT NULL OR reference IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_execution_events_case ON execution_events(case_id, id);

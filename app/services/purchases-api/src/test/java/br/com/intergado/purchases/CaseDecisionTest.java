@@ -41,7 +41,7 @@ class CaseDecisionTest {
         new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(jdbc.getDataSource());
         messages = new MessageStore(jdbc);
         approvers = new ApproverService(jdbc);
-        cases = new CaseService(jdbc, JsonMapper.builder().build(), messages, approvers);
+        cases = new CaseService(jdbc, JsonMapper.builder().build(), messages, approvers, new DuplicateService(jdbc));
         messages.saveChat("evolution", GROUP, "Pagamentos", true, "admin@example.com");
     }
 

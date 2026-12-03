@@ -32,6 +32,8 @@ class RoleTest {
         assertEquals(Role.OPERADOR, Role.required("GET", "/api/cases/7/ask"), "lists the authorized chats");
         assertEquals(Role.OPERADOR, Role.required("POST", "/api/cases/7/ask"));
         assertEquals(Role.LEITOR, Role.required("GET", "/api/cases/7"));
+        assertEquals(Role.OPERADOR, Role.required("POST", "/api/cases/7/execution"));
+        assertEquals(Role.OPERADOR, Role.required("POST", "/api/cases/7/flags/review"));
     }
 
     @Test

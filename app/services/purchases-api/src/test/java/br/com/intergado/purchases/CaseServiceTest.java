@@ -38,7 +38,7 @@ class CaseServiceTest {
         jdbc = new JdbcTemplate(new SingleConnectionDataSource("jdbc:sqlite:" + dir.resolve("test.db"), true));
         new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(jdbc.getDataSource());
         messages = new MessageStore(jdbc);
-        cases = new CaseService(jdbc, JsonMapper.builder().build(), messages, new ApproverService(jdbc));
+        cases = new CaseService(jdbc, JsonMapper.builder().build(), messages, new ApproverService(jdbc), new DuplicateService(jdbc));
         messages.saveChat("evolution", GROUP, "Pagamentos", true, "admin@example.com");
         jdbc.update("INSERT INTO users (email, role) VALUES (?, 'OPERADOR'), ('inativo@example.com', 'OPERADOR')", OPERATOR);
         jdbc.update("UPDATE users SET active = 0 WHERE email = 'inativo@example.com'");

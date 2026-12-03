@@ -92,10 +92,21 @@ public class CaseService {
 
     public record Review(long id, int version, String reviewedBy, String reviewedAt, String note) {}
 
-    /** decision: the one in force for the current version (null when none); review: the review of the current version. */
+    public enum ExecutionKind { LAUNCHED, PAID, WRITTEN_OFF, RECONCILED }
+
+    /** A step of the financial follow-up (Realtec entry, payment, write-off, reconciliation) confirmed by someone. */
+    public record Execution(long id, int version, String kind, String occurredOn, String responsible, String reference,
+                            Long evidenceMessageId, String note, String recordedAt, String recordedBy, String voidedAt,
+                            String voidedBy, String voidReason) {}
+
+    /**
+     * decision: the one in force for the current version (null when none); review: the review of the current version.
+     * execution: the latest step of each kind still in force. flags: duplicate signals, open and reviewed.
+     */
     public record Summary(long id, String code, String type, String status, List<Pending> pending, int version,
                           Map<String, String> fields, String assignee, int messageCount, String createdAt, String createdBy,
-                          String updatedAt, String updatedBy, Decision decision, Review review) {}
+                          String updatedAt, String updatedBy, Decision decision, Review review,
+                          Map<String, Execution> execution, List<DuplicateService.Flag> flags) {}
 
     public record Version(int version, Map<String, String> fields, String reason, String createdAt, String createdBy) {}
 
@@ -108,7 +119,7 @@ public class CaseService {
                            List<Answer> answers) {}
 
     public record Detail(Summary summary, List<Version> versions, List<MessageStore.MessageEvent> messages,
-                         List<Decision> decisions, List<Review> reviews, List<Question> questions) {}
+                         List<Decision> decisions, List<Review> reviews, List<Question> questions, List<Execution> executions) {}
 
     public record DecisionInput(Integer version, String result, Long approverId, String authorName, Long evidenceMessageId,
                                 Instant decidedAt, String note) {}
@@ -120,12 +131,14 @@ public class CaseService {
     private final JsonMapper json;
     private final MessageStore messages;
     private final ApproverService approvers;
+    private final DuplicateService duplicates;
 
-    public CaseService(JdbcTemplate jdbc, JsonMapper json, MessageStore messages, ApproverService approvers) {
+    public CaseService(JdbcTemplate jdbc, JsonMapper json, MessageStore messages, ApproverService approvers, DuplicateService duplicates) {
         this.jdbc = jdbc;
         this.json = json;
         this.messages = messages;
         this.approvers = approvers;
+        this.duplicates = duplicates;
     }
 
     public static List<TypeView> types() {
@@ -224,7 +237,7 @@ public class CaseService {
         Facts facts = facts(id);
         return new Detail(withState(base, facts), facts.versions().getOrDefault(id, List.of()), messages.forCase(id),
             newestFirst(facts.decisions().getOrDefault(id, List.of())), newestFirst(facts.reviews().getOrDefault(id, List.of())),
-            newestFirst(questions(facts, id)));
+            newestFirst(questions(facts, id)), newestFirst(facts.executions().getOrDefault(id, List.of())));
     }
 
     /**
@@ -307,7 +320,8 @@ public class CaseService {
     /** Versions (newest first), decisions and reviews (oldest first) and attachment counts of one case, or of all. */
     private record Facts(Map<Long, List<Version>> versions, Map<Long, List<Decision>> decisions,
                          Map<Long, List<Review>> reviews, Map<Long, Map<String, Integer>> media,
-                         Map<Long, List<Question>> questions) {}
+                         Map<Long, List<Question>> questions, Map<Long, List<Execution>> executions,
+                         Map<Long, List<DuplicateService.Flag>> flags) {}
 
     private Facts facts(Long id) {
         Map<Long, List<Version>> versions = group(jdbc.query(
@@ -354,7 +368,13 @@ public class CaseService {
                 return Map.entry(caseId, new Question(rs.getLong("id"), rs.getInt("version"), rs.getString("chat_id"),
                     rs.getString("chat_name"), rs.getString("text"), rs.getString("sent_at"), rs.getString("sent_by"), answers));
             }, id, id));
-        return new Facts(versions, decisions, reviews, mediaByCase(id), questions);
+        Map<Long, List<Execution>> executions = group(jdbc.query(
+            "SELECT * FROM execution_events WHERE (? IS NULL OR case_id = ?) ORDER BY case_id, id",
+            (rs, row) -> Map.entry(rs.getLong("case_id"), new Execution(rs.getLong("id"), rs.getInt("version"), rs.getString("kind"),
+                rs.getString("occurred_on"), rs.getString("responsible"), rs.getString("reference"), nullableLong(rs, "evidence_message_id"),
+                rs.getString("note"), rs.getString("recorded_at"), rs.getString("recorded_by"), rs.getString("voided_at"),
+                rs.getString("voided_by"), rs.getString("void_reason"))), id, id));
+        return new Facts(versions, decisions, reviews, mediaByCase(id), questions, executions, duplicates.flags(id));
     }
 
     private static List<Question> questions(Facts facts, long id) {
@@ -395,7 +415,8 @@ public class CaseService {
         CaseType type = CaseType.valueOf(rs.getString("type"));
         return new Summary(rs.getLong("id"), code(type, rs.getLong("id")), type.name(), null, List.of(),
             rs.getInt("current_version"), parse(rs.getString("fields_json")), rs.getString("assignee"), rs.getInt("message_count"),
-            rs.getString("created_at"), rs.getString("created_by"), rs.getString("updated_at"), rs.getString("updated_by"), null, null);
+            rs.getString("created_at"), rs.getString("created_by"), rs.getString("updated_at"), rs.getString("updated_by"), null, null,
+            Map.of(), List.of());
     }
 
     /** Attachment counts by status in the evidence of each case (one case, or all when id is null). */
@@ -476,8 +497,37 @@ public class CaseService {
         if (inForce != null && Result.APPROVED.name().equals(inForce.result()) && !"MATCH".equals(inForce.competence())) {
             pending.add(new Pending("DECISION_WARNING", "Aviso: " + inForce.competenceNote()));
         }
+
+        List<DuplicateService.Flag> flags = facts.flags().getOrDefault(c.id(), List.of());
+        List<DuplicateService.Flag> openFlags = flags.stream().filter(f -> f.reviewedAt() == null).toList();
+        if (openFlags.size() == 1) {
+            DuplicateService.Flag f = openFlags.get(0);
+            String file = f.fileName() == null ? "O mesmo arquivo" : "O arquivo " + f.fileName();
+            pending.add(new Pending("DUPLICATE_FILE", f.otherCaseId() == c.id()
+                ? file + " foi enviado mais de uma vez neste caso; confira se é reenvio"
+                : file + " também está em " + f.otherCode() + "; confira se é a mesma despesa"));
+        } else if (openFlags.size() > 1) {
+            pending.add(new Pending("DUPLICATE_FILE", openFlags.size() + " sinais de arquivo repetido; confira se há despesa em dobro"));
+        }
+
+        // Steps in force: the latest of each kind not voided. Paying before validation is allowed, but shows.
+        Map<String, Execution> execution = new java.util.TreeMap<>(java.util.Comparator.comparing(k -> ExecutionKind.valueOf(k).ordinal()));
+        for (Execution e : facts.executions().getOrDefault(c.id(), List.of())) if (e.voidedAt() == null) execution.put(e.kind(), e);
+        if (!execution.isEmpty() && status != Status.VALIDATED) {
+            pending.add(new Pending("EXECUTION_WARNING", "Execução registrada (" + execution.keySet().stream().map(CaseService::executionLabel)
+                .collect(Collectors.joining(", ")) + ") sem o caso validado"));
+        }
         return new Summary(c.id(), c.code(), c.type(), status.name(), pending, c.version(), c.fields(), c.assignee(),
-            c.messageCount(), c.createdAt(), c.createdBy(), c.updatedAt(), c.updatedBy(), inForce, review);
+            c.messageCount(), c.createdAt(), c.createdBy(), c.updatedAt(), c.updatedBy(), inForce, review, execution, flags);
+    }
+
+    static String executionLabel(String kind) {
+        return switch (ExecutionKind.valueOf(kind)) {
+            case LAUNCHED -> "lançado";
+            case PAID -> "pago";
+            case WRITTEN_OFF -> "baixado";
+            case RECONCILED -> "conciliado";
+        };
     }
 
     private static Map<String, String> relevant(CaseType type, Map<String, String> fields) {
