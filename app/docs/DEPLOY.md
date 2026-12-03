@@ -2,6 +2,8 @@
 
 Como publicar o Intergado em um servidor Linux com Docker Compose e HTTPS pelo Caddy geral do host, no mesmo padrão do projeto `jev`: um `caddy.service` atende todos os projetos, cada um com o seu arquivo em `/etc/caddy/sites/`. Para uma máquina sem Caddy no host, veja [Caddy do projeto (standalone)](#caddy-do-projeto-standalone). Detalhes da borda em [caddy/README.md](../caddy/README.md).
 
+O repositório tem duas pastas: `app/`, com a aplicação, e `agent-nexo/`, com a documentação do Agente Nexo. **Todos os comandos deste guia rodam de dentro de `app/`**, onde ficam o `.env`, os arquivos do Compose e os scripts. Servidores instalados antes dessa organização (17/11/2026) precisam de uma migração única: veja [Servidor instalado antes da pasta `app/`](#servidor-instalado-antes-da-pasta-app).
+
 Esta é uma aplicação de **demonstração**. O deploy descrito aqui serve para homologação e avaliação. Para produção ainda faltam backup automático, histórico de alterações e monitoramento (ver [Limitações](#limitações)).
 
 ## Visão geral
@@ -111,10 +113,10 @@ Certificados e estado ACME ficam em `/var/lib/caddy`; logs do site em `/var/log/
 
 ```bash
 git clone <url-do-repositório> intergado
-cd intergado
+cd intergado/app
 ```
 
-O nome da pasta define o nome do projeto no Compose e o prefixo dos volumes (ex.: `intergado_sqlite_data`). Mantenha a mesma pasta nas atualizações para não “perder” os volumes.
+O nome do projeto no Compose define o prefixo dos contêineres e volumes (ex.: `intergado_sqlite_data`). Ele vem de `COMPOSE_PROJECT_NAME=intergado` no `.env` (seção 3). Sem essa variável, o Compose usaria o nome da pasta, `app`, e criaria volumes novos e vazios. Não mude o valor depois da primeira subida.
 
 ## 3. Configurar o `.env`
 
@@ -127,6 +129,7 @@ O `.env` fica fora do Git e guarda chaves; nunca faça commit dele. Ajuste ao me
 
 | Variável | Valor no servidor |
 | --- | --- |
+| `COMPOSE_PROJECT_NAME` | `intergado`, já no `.env.example`. Mantenha o mesmo valor em todas as atualizações |
 | `CADDY_DOMAIN` | O domínio, ex.: `intergado.seudominio.com.br`, ou `intergado.localhost` para uso local. Cada projeto do host precisa de um nome próprio; `localhost` puro é recusado |
 | `WEB_PORT` | `3000`, ou outra porta livre no loopback do servidor (diferente das usadas por outros projetos, ex.: `APP_PORT` do `jev`) |
 | `AUTH_ADMIN_EMAILS` | Administradores iniciais, separados por vírgula. Os demais usuários são cadastrados na tela **Usuários** |
@@ -173,14 +176,38 @@ Se o e-mail não chegar, procure `Resend` em `docker compose logs purchases-api`
 ## Atualizar a versão
 
 ```bash
-cd intergado
+cd intergado/app
 # antes: faça o backup do banco (seção abaixo)
 git pull
 ./scripts/deploy-compose.sh
 docker image prune -f
 ```
 
+Se o servidor ainda tem o `.env` na raiz (`intergado/.env`), faça antes a migração da seção seguinte.
+
 As tabelas são criadas com `CREATE TABLE IF NOT EXISTS` na inicialização do Spring Boot; os dados existentes ficam no volume. Se o `caddy/host/intergado.caddy.template` mudou, o deploy avisa que o site instalado diverge: rode `./scripts/install-host-caddy.sh`.
+
+### Servidor instalado antes da pasta `app/`
+
+Até 17/11/2026 a aplicação ficava na raiz do repositório e os comandos rodavam de `intergado/`. Depois do `git pull`, o código passa para `intergado/app/`, mas o `.env` não vai junto, porque fica fora do Git. Faça uma vez:
+
+```bash
+cd intergado
+# antes: backup do banco, ainda no formato antigo (seção "Backup e restauração")
+docker volume ls -q | grep sqlite_data   # ex.: intergado_sqlite_data → prefixo "intergado"
+git pull
+mv .env app/.env
+grep -q '^COMPOSE_PROJECT_NAME=' app/.env || echo 'COMPOSE_PROJECT_NAME=intergado' >> app/.env
+[ -d backups ] && mv backups app/
+cd app
+./scripts/deploy-compose.sh
+```
+
+`COMPOSE_PROJECT_NAME` tem de ser o prefixo dos volumes que já existem. Se o clone foi feito em outra pasta, o prefixo é o nome dela: ajuste o valor no `app/.env` antes do deploy. Depois do deploy, confira no painel se os dados e usuários continuam lá e se o WhatsApp segue pareado em **Integrações**.
+
+Se algo der errado e o app subir vazio, os dados não foram apagados: estão no volume antigo. Pare (`docker compose down`, sem `-v`), corrija `COMPOSE_PROJECT_NAME` e rode o deploy de novo. Depois apague o volume vazio criado por engano (`docker volume rm app_sqlite_data`).
+
+O site do Caddy do host não muda: o `install-host-caddy.sh` segue gerando o mesmo `/etc/caddy/sites/intergado.caddy`.
 
 ### Voltar para a versão anterior
 
@@ -192,24 +219,26 @@ git checkout <commit-anterior>
 
 Se a versão nova alterou dados de forma incompatível, restaure também o backup do banco (abaixo). Depois de corrigir, volte com `git checkout main`.
 
+Voltar para um commit anterior a `27b3c23` (de antes da pasta `app/`) tira os scripts de `app/`: o `.env` teria de voltar para a raiz e os comandos, para `intergado/`. Prefira um commit posterior.
+
 ## Backup e restauração do banco
 
 O SQLite usa modo WAL. Copiar só o arquivo `.db` com os serviços em uso pode gerar uma cópia incompleta; use o comando `.backup` do SQLite, que faz uma cópia consistente com a aplicação no ar:
 
 ```bash
 mkdir -p backups
-VOLUME=$(docker volume ls -q | grep '_sqlite_data$')
+VOLUME=intergado_sqlite_data   # <COMPOSE_PROJECT_NAME>_sqlite_data
 docker run --rm -v "$VOLUME":/data:ro -v "$PWD/backups":/backup alpine:3.22 \
   sh -c 'apk add -q sqlite && sqlite3 /data/intergado.db ".backup /backup/intergado-$(date +%F-%H%M).db"'
 ```
 
-Guarde as cópias fora do servidor. Um agendamento diário pelo `cron` do host com o mesmo comando já cobre a demonstração.
+As cópias ficam em `app/backups/` (fora do Git). Guarde-as também fora do servidor. Um agendamento diário pelo `cron` do host com o mesmo comando já cobre a demonstração.
 
 Para restaurar:
 
 ```bash
 docker compose stop purchases-api analytics-api
-VOLUME=$(docker volume ls -q | grep '_sqlite_data$')
+VOLUME=intergado_sqlite_data
 docker run --rm -v "$VOLUME":/data -v "$PWD/backups":/backup alpine:3.22 \
   sh -c 'rm -f /data/intergado.db-wal /data/intergado.db-shm && cp /backup/intergado-AAAA-MM-DD-HHMM.db /data/intergado.db'
 docker compose up -d
@@ -263,6 +292,8 @@ Todos os contêineres sobem sozinhos após reiniciar o servidor (`restart: unles
 | Domínio não responde / outro site aparece | Site não instalado ou divergente: `./scripts/deploy-compose.sh --check` e `./scripts/install-host-caddy.sh`. Confira `import /etc/caddy/sites/*.caddy` no `/etc/caddy/Caddyfile` |
 | `CADDY_DOMAIN=localhost ... capturaria todos os projetos` | Use um nome próprio (`intergado.localhost`) ou o domínio real |
 | `port is already allocated` no `caddy` do Compose | `standalone` ativo junto com o Caddy do host (ou outro projeto nas mesmas portas). Tire `standalone` de `COMPOSE_PROFILES` e rode `docker compose rm -sf caddy`, ou use outras portas com `Caddyfile.local` ([testes em HTTP](#testes-em-http-com-80443-ocupadas)) |
+| App sobe vazio (sem compras, usuários ou WhatsApp pareado) depois de atualizar | O Compose criou volumes novos: falta `.env` em `app/` ou `COMPOSE_PROJECT_NAME` diferente do prefixo dos volumes antigos. Veja [Servidor instalado antes da pasta `app/`](#servidor-instalado-antes-da-pasta-app) |
+| `docker compose` ou script não acha o `.env` / `compose.yaml` | Comando rodado da raiz do repositório; entre em `app/` |
 | `docker compose ps` não mostra o Evolution | Falta `COMPOSE_FILE=compose.yaml:compose.evolution.yaml` no `.env` |
 | Caddy não obtém certificado | DNS não aponta para o servidor, porta 80/443 fechada no firewall ou na nuvem, ou limite de emissões do Let's Encrypt. Veja `journalctl -u caddy` |
 | Navegador avisa de certificado inválido | Nome `*.localhost` com a CA interna: confie na CA (seção 1.1, passo 5) |
@@ -276,7 +307,7 @@ Todos os contêineres sobem sozinhos após reiniciar o servidor (`restart: unles
 
 - [ ] DNS do domínio aponta para o servidor
 - [ ] Caddy do host ativo nas portas 80 e 443, com `import /etc/caddy/sites/*.caddy`; `WEB_PORT` e `8090` só em `127.0.0.1`
-- [ ] `.env` criado com `chmod 600`, `CADDY_DOMAIN`, `AUTH_ADMIN_EMAILS`, `AUTH_COOKIE_SECURE=true`, `RESEND_API_KEY` e `AUTH_EMAIL_FROM`, sem `standalone`
+- [ ] `app/.env` criado com `chmod 600`, `COMPOSE_PROJECT_NAME=intergado`, `CADDY_DOMAIN`, `AUTH_ADMIN_EMAILS`, `AUTH_COOKIE_SECURE=true`, `RESEND_API_KEY` e `AUTH_EMAIL_FROM`, sem `standalone`
 - [ ] `./scripts/deploy-compose.sh` sem erros nem avisos de Caddy
 - [ ] `./scripts/install-host-caddy.sh` instalou `/etc/caddy/sites/intergado.caddy`
 - [ ] HTTP redireciona para HTTPS e o certificado é válido
