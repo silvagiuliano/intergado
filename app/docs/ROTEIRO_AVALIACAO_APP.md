@@ -115,8 +115,17 @@ Precisa de mensagens capturadas: `INGEST_TOKEN` no `.env`, uma conversa autoriza
 14. Num caso validado, use **Registrar execução**: registre **Pago** com a referência do PIX e depois **Lançado** com o número do Realtec, nessa ordem. Sem mensagem nem referência, o registro é recusado. Em **Desfazer**, informe o motivo: o registro fica riscado no histórico.
 15. Num caso ainda não validado, registre **Pago**: a observação passa a ser obrigatória e o caso ganha **Execução sem validação** em Pendências.
 
+### Sem WhatsApp conectado: conversa exportada
+
+Não precisa de `INGEST_TOKEN` nem de Evolution.
+
+16. No celular, abra um grupo de pagamentos, toque em **Mais → Exportar conversa → Anexar mídia** e salve o .zip.
+17. Como `ADMIN`, abra **Integrações** e desça até **Importar conversa exportada do WhatsApp**. Escolha o .zip, confira o nome da conversa e o fuso do celular e clique em **Conferir arquivo**. Confira o período e a quantidade de mensagens e anexos; com datas trocadas, mude **Ordem da data** e confira de novo.
+18. Clique em **Importar**. Em **Entrada**, as mensagens aparecem com a marca **Importada**, com os PDFs e fotos abríveis. Siga os passos 1 a 3 e 13 com elas.
+19. Importe o mesmo arquivo de novo: o resultado mostra 0 nova(s). Uma exportação feita dias depois acrescenta só as mensagens novas.
+
 ## O que avaliar nesta versão
 
 Observe clareza dos indicadores, nomes das categorias e status, facilidade de localizar uma compra, dados necessários no cadastro e fluxo real de aprovação da fazenda. Registre também quais campos precisam identificar fazenda, pasto, produto e responsável para integrar futuramente as planilhas.
 
-IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que viram casos de pagamento com decisão, revisão e aviso de alçada; do caso, o app pergunta no grupo e reconhece a resposta que cita a pergunta. Arquivos iguais geram sinal de duplicidade, e a execução financeira é registrada no caso. A importação de conversas exportadas ainda não existe.
+IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que viram casos de pagamento com decisão, revisão e aviso de alçada; do caso, o app pergunta no grupo e reconhece a resposta que cita a pergunta. Arquivos iguais geram sinal de duplicidade, e a execução financeira é registrada no caso. Uma conversa exportada do WhatsApp pode ser importada para testar com o histórico.

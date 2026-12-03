@@ -68,5 +68,6 @@ class RoleTest {
         assertEquals(Role.OPERADOR, Role.required("GET", "/api/messages/attachments/5/file"));
         assertEquals(Role.OPERADOR, Role.required("POST", "/api/messages/attachments/5/retry"));
         assertEquals(Role.ADMIN, Role.required("POST", "/api/integrations/evolution/webhook"));
+        assertEquals(Role.ADMIN, Role.required("POST", "/api/integrations/whatsapp-export"));
     }
 }

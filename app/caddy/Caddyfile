@@ -34,7 +34,13 @@
 	@hsts not host localhost 127.0.0.1
 	header @hsts Strict-Transport-Security "max-age=31536000"
 
-	request_body {
+	# Exportação de conversa do WhatsApp (.zip com anexos): até 100 MB só nessa rota.
+	@upload_export path /api/integrations/whatsapp-export
+	@other_requests not path /api/integrations/whatsapp-export
+	request_body @upload_export {
+		max_size 100MB
+	}
+	request_body @other_requests {
 		max_size 2MB
 	}
 

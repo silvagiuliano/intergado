@@ -37,6 +37,7 @@ class Unauthorized extends Error {}
 async function readJson(url, options) {
   const response = await fetch(url, options)
   if (response.status === 401) throw new Unauthorized('Sessão expirada. Entre novamente.')
+  if (response.status === 413) throw new Error('Arquivo acima do limite de envio (100 MB).')
   if (!response.ok) {
     // Only our own handlers answer { error } without Spring's default "status" field.
     const body = await response.json().catch(() => null)
@@ -488,12 +489,13 @@ function MessageCard({ message: m, names = {}, selected, onSelect, canOpen, onRe
         <span>{m.chatName || m.chatId}</span>
         <span>{dateTime(m.messageAt)}</span>
         {eventLabels[m.eventType] && <span className="badge badge-quoting">{eventLabels[m.eventType]}</span>}
+        {m.connector === 'whatsapp_export' && <span className="badge" title="Veio de uma conversa exportada e importada em Integrações">Importada</span>}
         {m.forwarded && <span className="badge">Encaminhada{m.originalAuthor ? ` · autor ${person(null, m.originalAuthor)}` : ''}</span>}
         {actions}
       </div>
       {m.text && <p className="message-text">{m.text}</p>}
       {m.eventType === 'DELETE' && <p className="message-text muted">Apagada no WhatsApp. O conteúdo original continua no registro anterior.</p>}
-      {m.attachments.length > 0 && <ul className="attachments">{m.attachments.map(a => <AttachmentLine key={a.id} attachment={a} canOpen={canOpen} onRetry={onRetry} busy={busy} caseId={caseId}/>)}</ul>}
+      {m.attachments.length > 0 && <ul className="attachments">{m.attachments.map(a => <AttachmentLine key={a.id} attachment={a} canOpen={canOpen} onRetry={m.connector === 'whatsapp_export' ? null : onRetry} busy={busy} caseId={caseId}/>)}</ul>}
     </div>
   </article>
 }
@@ -1098,7 +1100,86 @@ function Integrations({ onExpired }) {
     {error && <div className="error" role="alert">{error} <button onClick={load}>Tentar novamente</button></div>}
     {!items && !error && <p className="empty">Carregando...</p>}
     {items?.map(item => <IntegrationCard key={item.key} integration={item} onSaved={updated => setItems(list => list.map(i => i.key === updated.key ? updated : i))} onExpired={onExpired}/>)}
+    {items && <ChatExportImport onExpired={onExpired}/>}
   </>
+}
+
+const exportZones = [['America/Sao_Paulo', 'Brasília'], ['America/Cuiaba', 'Cuiabá (MT)'], ['America/Campo_Grande', 'Campo Grande (MS)'], ['America/Porto_Velho', 'Porto Velho (RO)'], ['America/Manaus', 'Manaus (AM)'], ['America/Rio_Branco', 'Rio Branco (AC)']]
+const dateOrderLabels = { AUTO: 'Descobrir pelo arquivo', DMY: 'Dia/mês (31/12)', MDY: 'Mês/dia (12/31)' }
+// "Conversa do WhatsApp com Pagamentos (2).zip" -> "Pagamentos"
+const chatNameFrom = fileName => fileName.replace(/\.(zip|txt)$/i, '').replace(/\s*\(\d+\)$/, '').replace(/^(conversa do whatsapp com|whatsapp chat with|whatsapp chat -|chat de whatsapp con)\s*/i, '').trim().slice(0, 120)
+
+function ChatExportImport({ onExpired }) {
+  const [file, setFile] = useState(null)
+  const [form, setForm] = useState({ chatName: '', dateOrder: 'AUTO', zone: 'America/Sao_Paulo' })
+  const [preview, setPreview] = useState(null)
+  const [result, setResult] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const reset = () => { setPreview(null); setResult(null); setError('') }
+  const set = (name, value) => { setForm(f => ({ ...f, [name]: value })); reset() }
+  function choose(event) {
+    const chosen = event.target.files[0] || null
+    setFile(chosen); reset()
+    if (chosen) setForm(f => ({ ...f, chatName: chatNameFrom(chosen.name) }))
+  }
+  async function send(dryRun) {
+    const body = new FormData()
+    body.append('file', file)
+    Object.entries(form).forEach(([key, value]) => body.append(key, value))
+    body.append('dryRun', String(dryRun))
+    setBusy(dryRun ? 'preview' : 'import'); setError('')
+    try {
+      const summary = await readJson('/api/integrations/whatsapp-export', { method: 'POST', body })
+      if (dryRun) setPreview(summary)
+      else setResult(summary)
+    } catch (e) { e instanceof Unauthorized ? onExpired() : setError(e.message) }
+    finally { setBusy('') }
+  }
+  const shown = result || preview
+  return <section className="panel integration">
+    <div className="panel-head"><div><h2>Importar conversa exportada do WhatsApp</h2><p>Para testar com o histórico de um grupo antes da captura contínua. No celular: abra o grupo → Mais → Exportar conversa → <strong>Anexar mídia</strong>, e envie aqui o .zip (ou só o .txt). As mensagens entram na Entrada como as recebidas pelo conector. Importar o mesmo arquivo de novo não duplica nada; uma exportação mais nova acrescenta só o que faltava.</p></div></div>
+    <form className="integration-form" onSubmit={e => { e.preventDefault(); send(true) }}>
+      <div className="integration-field"><div className="integration-label"><span>Arquivo exportado</span></div>
+        <input type="file" accept=".zip,.txt,application/zip,text/plain" onChange={choose}/>
+        <small>Até 100 MB. Cada anexo segue o limite de MEDIA_MAX_BYTES.</small></div>
+      <div className="export-options">
+        <div className="integration-field"><div className="integration-label"><span>Nome da conversa no app</span></div>
+          <input value={form.chatName} maxLength={120} onChange={e => set('chatName', e.target.value)} placeholder="Pagamentos Fazenda"/>
+          <small>Use sempre o mesmo nome para o mesmo grupo.</small></div>
+        <div className="integration-field"><div className="integration-label"><span>Fuso do celular que exportou</span></div>
+          <select value={form.zone} onChange={e => set('zone', e.target.value)}>{exportZones.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+          <small>O arquivo traz a hora local, sem fuso.</small></div>
+        <div className="integration-field"><div className="integration-label"><span>Ordem da data</span></div>
+          <select value={form.dateOrder} onChange={e => set('dateOrder', e.target.value)}>{Object.entries(dateOrderLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+          <small>Só mude se a conferência mostrar datas trocadas.</small></div>
+      </div>
+      {error && <div className="error" role="alert">{error}</div>}
+      {shown && <ExportSummary summary={shown}/>}
+      <div className="integration-actions">
+        {result && <><span className="saved">Importação concluída.</span><a className="secondary" href="#entrada">Abrir Entrada</a></>}
+        <button type="submit" className="secondary" disabled={!file || !form.chatName.trim() || !!busy}>{busy === 'preview' ? 'Conferindo...' : 'Conferir arquivo'}</button>
+        <button type="button" className="primary" disabled={!preview || !!result || !!busy} onClick={() => send(false)} title={preview ? '' : 'Confira o arquivo antes de importar'}>{busy === 'import' ? 'Importando...' : `Importar ${preview ? preview.messages : ''} mensagem(ns)`}</button>
+      </div>
+    </form>
+  </section>
+}
+
+function ExportSummary({ summary: s }) {
+  const rows = [
+    ['Arquivo da conversa', s.textFile],
+    ['Mensagens', `${integer(s.messages)} de ${integer(s.senders)} pessoa(s)`],
+    ['Período', `${dateTime(s.firstAt)} a ${dateTime(s.lastAt)}`],
+    ['Ordem da data usada', dateOrderLabels[s.dateOrder]],
+    ['Anexos', `${integer(s.attachments)}: ${integer(s.filesInExport)} com arquivo, ${integer(s.filesMissing)} sem arquivo no .zip, ${integer(s.filesOmitted)} com mídia oculta`],
+    ['Linhas ignoradas', `${integer(s.systemLines)} aviso(s) do WhatsApp${s.skippedLines ? `, ${integer(s.skippedLines)} não reconhecida(s)` : ''}`],
+  ]
+  if (!s.dryRun) rows.push(['Resultado', `${integer(s.stored)} nova(s), ${integer(s.duplicates)} já importada(s), ${integer(s.filesSaved)} arquivo(s) gravado(s)`])
+  return <div className="export-summary">
+    <div className="integration-env">{rows.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
+    {s.filesOmitted > 0 && <p className="export-warning">{s.filesInExport === 0 ? 'A conversa foi exportada sem mídia.' : `${integer(s.filesOmitted)} anexo(s) aparecem como "mídia oculta": o celular que exportou não tinha o arquivo baixado.`} Para ter os comprovantes como evidência, exporte com <strong>Anexar mídia</strong> de um celular que tenha os arquivos.</p>}
+    {s.skippedSamples.length > 0 && <ul className="deliveries">{s.skippedSamples.map(line => <li key={line} className="missing">{line}</li>)}</ul>}
+  </div>
 }
 
 function IntegrationCard({ integration, onSaved, onExpired }) {

@@ -108,23 +108,34 @@ public class MediaDownloader {
             return;
         }
         String mime = media.mimeType() != null ? media.mimeType() : file.mimeType();
-        String relative = MONTH.format(clock.instant()) + "/" + media.id() + extension(mime);
-        Path target = root.resolve(relative).normalize();
+        String relative;
         try {
-            Files.createDirectories(target.getParent());
-            Path temp = Files.createTempFile(target.getParent(), "download-", ".part");
-            try {
-                Files.write(temp, file.bytes());
-                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } finally {
-                Files.deleteIfExists(temp);
-            }
+            relative = write(media.id(), file.bytes(), extension(mime));
         } catch (IOException error) {
             fail(media, "Não foi possível gravar no volume de mídia: " + error.getMessage(), false);
             return;
         }
         store.mediaStored(media.id(), relative, sha256, file.bytes().length, mime);
         log.info("Anexo {} baixado: {} bytes em {}", media.id(), file.bytes().length, relative);
+    }
+
+    long maxBytes() {
+        return maxBytes;
+    }
+
+    /** Writes the file of one attachment into the volume (yyyy/MM/{id}{extension}) and returns the relative path. */
+    String write(long attachmentId, byte[] bytes, String extension) throws IOException {
+        String relative = MONTH.format(clock.instant()) + "/" + attachmentId + extension;
+        Path target = root.resolve(relative).normalize();
+        Files.createDirectories(target.getParent());
+        Path temp = Files.createTempFile(target.getParent(), "download-", ".part");
+        try {
+            Files.write(temp, bytes);
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+        return relative;
     }
 
     private void fail(MessageStore.PendingMedia media, String reason, boolean permanent) {

@@ -264,12 +264,30 @@ public class MessageStore {
             next == null ? null : TIMESTAMP.format(next), id);
     }
 
-    /** A failed download goes back to the queue with a fresh attempt count; returns false if it was not FAILED. */
+    /**
+     * A failed download goes back to the queue with a fresh attempt count; returns false if it was not FAILED.
+     * Files of an imported export have no connector to fetch them from: they come back by importing again with the file.
+     */
     public boolean retryMedia(long id) {
         return jdbc.update("""
             UPDATE attachments SET status = 'PENDING', attempts = 0, next_attempt_at = NULL, updated_at = %s
             WHERE id = ? AND status = 'FAILED'
-            """.formatted(AuthController.NOW), id) == 1;
+              AND message_event_id NOT IN (SELECT id FROM message_events WHERE connector = ?)
+            """.formatted(AuthController.NOW), id, ChatExportImporter.CONNECTOR) == 1;
+    }
+
+    public record StoredAttachment(long id, int position, String status) {}
+
+    /** Attachments of one stored event, in message order. */
+    public List<StoredAttachment> attachmentsOf(long eventId) {
+        return jdbc.query("SELECT id, position, status FROM attachments WHERE message_event_id = ? ORDER BY position",
+            (rs, row) -> new StoredAttachment(rs.getLong("id"), rs.getInt("position"), rs.getString("status")), eventId);
+    }
+
+    /** Whether the chat is authorized and active (true), deactivated (false) or unknown (empty). */
+    public Optional<Boolean> chatActive(String connector, String chatId) {
+        return jdbc.query("SELECT active FROM authorized_chats WHERE connector = ? AND chat_id = ?",
+            (rs, row) -> rs.getBoolean("active"), connector, chatId).stream().findFirst();
     }
 
     public Optional<MediaFile> mediaFile(long id) {
