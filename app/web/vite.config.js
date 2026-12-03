@@ -21,6 +21,7 @@ export default defineConfig(({ mode }) => {
         '/api/integrations': value('PURCHASES_API_URL', `http://${proxyHost}:${purchasesPort}`),
         '/api/farms': value('PURCHASES_API_URL', `http://${proxyHost}:${purchasesPort}`),
         '/api/users': value('PURCHASES_API_URL', `http://${proxyHost}:${purchasesPort}`),
+        '/api/cases': value('PURCHASES_API_URL', `http://${proxyHost}:${purchasesPort}`),
         '/api/messages': value('PURCHASES_API_URL', `http://${proxyHost}:${purchasesPort}`),
         '/api/ingest': value('PURCHASES_API_URL', `http://${proxyHost}:${purchasesPort}`),
         '/api/analytics': value('ANALYTICS_API_URL', `http://${proxyHost}:${analyticsPort}`),

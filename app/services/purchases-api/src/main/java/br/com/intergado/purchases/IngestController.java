@@ -169,8 +169,9 @@ public class IngestController {
 
     @GetMapping("/api/messages")
     public List<MessageStore.MessageEvent> messages(@RequestParam(required = false) String chatId,
+                                                    @RequestParam(defaultValue = "false") boolean unlinked,
                                                     @RequestParam(defaultValue = "100") @Min(1) @Max(500) int limit) {
-        return store.list(chatId, limit);
+        return store.list(chatId, unlinked, limit);
     }
 
     @GetMapping("/api/integrations/ingest-chats")

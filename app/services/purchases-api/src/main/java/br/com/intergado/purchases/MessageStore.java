@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -40,10 +41,11 @@ public class MessageStore {
     public record Attachment(long id, int position, String kind, String mimeType, String fileName, Long sizeBytes,
                              String sha256, String status, String error, int attempts, String transcription) {}
 
+    /** caseIds: cases this message (any event with the same external id) is linked to. */
     public record MessageEvent(long id, String connector, String account, String chatId, String chatName, String externalId,
                                String eventType, String sender, String senderName, String originalAuthor,
                                boolean forwarded, String quotedExternalId, String messageAt, String capturedAt,
-                               String receivedAt, String text, List<Attachment> attachments) {}
+                               String receivedAt, String text, List<Attachment> attachments, List<Long> caseIds) {}
 
     /** An attachment waiting for download, with what the connector needs to fetch it again. */
     public record PendingMedia(long id, String connector, String mediaRef, String declaredSha256, Long declaredSize,
@@ -111,10 +113,38 @@ public class MessageStore {
         return found != null && found > 0;
     }
 
-    /** Newest first, optionally filtered by chat. */
+    /** Same message: events sharing connector, account, chat and external id (the NEW one and its edits/deletion). */
+    private static final String SAME_MESSAGE = """
+        l.connector = e.connector AND l.account = e.account AND l.chat_id = e.chat_id AND l.external_id = e.external_id""";
+    private static final String LINKED = """
+        EXISTS (SELECT 1 FROM case_messages cm JOIN message_events l ON l.id = cm.message_event_id
+                WHERE cm.unlinked_at IS NULL AND %s%s)""";
+
     public List<MessageEvent> list(String chatId, int limit) {
-        if (chatId == null || chatId.isBlank()) return query("ORDER BY e.message_at DESC, e.id DESC LIMIT ?", limit);
-        return query("WHERE e.chat_id = ? ORDER BY e.message_at DESC, e.id DESC LIMIT ?", chatId, limit);
+        return list(chatId, false, limit);
+    }
+
+    /** Newest first. unlinked: only messages that no case uses as evidence yet (the inbox). */
+    public List<MessageEvent> list(String chatId, boolean unlinked, int limit) {
+        List<String> where = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+        if (chatId != null && !chatId.isBlank()) {
+            where.add("e.chat_id = ?");
+            params.add(chatId);
+        }
+        if (unlinked) where.add("NOT " + LINKED.formatted(SAME_MESSAGE, ""));
+        params.add(limit);
+        return query((where.isEmpty() ? "" : "WHERE " + String.join(" AND ", where)) + " ORDER BY e.message_at DESC, e.id DESC LIMIT ?",
+            params.toArray());
+    }
+
+    /** Every event of the messages linked to the case, oldest first, so edits and deletions follow the original. */
+    public List<MessageEvent> forCase(long caseId) {
+        return query("WHERE " + LINKED.formatted(SAME_MESSAGE, " AND cm.case_id = ?") + " ORDER BY e.message_at, e.id", caseId);
+    }
+
+    public boolean exists(long id) {
+        return !jdbc.queryForList("SELECT id FROM message_events WHERE id = ?", Long.class, id).isEmpty();
     }
 
     private List<MessageEvent> query(String clauses, Object... params) {
@@ -128,9 +158,17 @@ public class MessageStore {
             "SELECT * FROM attachments WHERE message_event_id IN (" + ids + ") ORDER BY message_event_id, position",
             (rs, row) -> Map.entry(rs.getLong("message_event_id"), mapAttachment(rs)))
             .stream().collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toList())));
+        Map<Long, List<Long>> cases = jdbc.query("""
+            SELECT DISTINCT e.id, cm.case_id FROM message_events e
+            JOIN message_events l ON %s
+            JOIN case_messages cm ON cm.message_event_id = l.id AND cm.unlinked_at IS NULL
+            WHERE e.id IN (%s) ORDER BY cm.case_id
+            """.formatted(SAME_MESSAGE, ids), (rs, row) -> Map.entry(rs.getLong(1), rs.getLong(2)))
+            .stream().collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toList())));
         return events.stream().map(e -> new MessageEvent(e.id(), e.connector(), e.account(), e.chatId(), e.chatName(), e.externalId(),
             e.eventType(), e.sender(), e.senderName(), e.originalAuthor(), e.forwarded(), e.quotedExternalId(),
-            e.messageAt(), e.capturedAt(), e.receivedAt(), e.text(), byEvent.getOrDefault(e.id(), List.of()))).toList();
+            e.messageAt(), e.capturedAt(), e.receivedAt(), e.text(), byEvent.getOrDefault(e.id(), List.of()),
+            cases.getOrDefault(e.id(), List.of()))).toList();
     }
 
     public List<Chat> chats() {
@@ -201,7 +239,7 @@ public class MessageStore {
         return new MessageEvent(rs.getLong("id"), rs.getString("connector"), rs.getString("account"), rs.getString("chat_id"),
             rs.getString("chat_name"), rs.getString("external_id"), rs.getString("event_type"), rs.getString("sender"),
             rs.getString("sender_name"), rs.getString("original_author"), rs.getBoolean("forwarded"), rs.getString("quoted_external_id"),
-            rs.getString("message_at"), rs.getString("captured_at"), rs.getString("received_at"), rs.getString("text"), List.of());
+            rs.getString("message_at"), rs.getString("captured_at"), rs.getString("received_at"), rs.getString("text"), List.of(), List.of());
     }
 
     private Attachment mapAttachment(ResultSet rs) throws SQLException {

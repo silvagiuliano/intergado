@@ -95,8 +95,18 @@ docker compose up -d
 
 Esses comandos mantêm os dados. **Não use `docker compose down -v` se quiser preservá-los**, pois `-v` remove o volume que contém o arquivo SQLite.
 
+## 6.1 Entrada e casos de pagamento (opcional)
+
+Precisa de mensagens capturadas: `INGEST_TOKEN` no `.env`, uma conversa autorizada e o webhook ativo ([EVOLUTION_API.md](EVOLUTION_API.md#recebimento-de-mensagens)).
+
+1. Abra **Entrada**. Marque as mensagens de um mesmo pedido e clique em **Criar caso**. Preencha só a descrição e o valor e salve.
+2. O caso abre com a situação **Aguardando dados** e a lista do que falta. As mensagens marcadas aparecem em **Evidências** e saíram da Entrada.
+3. Em **Corrigir campos**, preencha favorecido e destino. Sem motivo, o salvamento é recusado. Com motivo, a situação passa a **Aguardando decisão** e o **Histórico de versões** mostra a versão 2 com os campos alterados.
+4. Edite uma das mensagens no WhatsApp. A edição aparece no caso, abaixo da original, e não volta para a Entrada.
+5. Em **Desvincular**, confirme: a mensagem volta para a Entrada.
+
 ## O que avaliar nesta versão
 
 Observe clareza dos indicadores, nomes das categorias e status, facilidade de localizar uma compra, dados necessários no cadastro e fluxo real de aprovação da fazenda. Registre também quais campos precisam identificar fazenda, pasto, produto e responsável para integrar futuramente as planilhas.
 
-IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que ficam gravadas com os anexos. Casos de pagamento, decisão, revisão, alçadas, a pergunta pelo WhatsApp, o sinal de duplicidade, a execução financeira e a importação de conversas exportadas ainda não existem.
+IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que viram casos de pagamento com campos versionados e evidências. Decisão, revisão, alçadas, a pergunta pelo WhatsApp, o sinal de duplicidade, a execução financeira e a importação de conversas exportadas ainda não existem.

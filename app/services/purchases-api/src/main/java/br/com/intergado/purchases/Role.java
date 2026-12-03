@@ -40,7 +40,7 @@ public enum Role {
         if (under(path, "/api/messages")) return OPERADOR;
         boolean read = method.equals("GET") || method.equals("HEAD") || method.equals("OPTIONS");
         if (read) return LEITOR;
-        if (under(path, "/api/purchases") || under(path, "/api/farms")) return OPERADOR;
+        if (under(path, "/api/purchases") || under(path, "/api/farms") || under(path, "/api/cases")) return OPERADOR;
         return ADMIN;
     }
 

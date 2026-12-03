@@ -129,3 +129,41 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_attachments_pending ON attachments(status, next_attempt_at);
+
+-- Casos (etapa 3 do plano). A situação é calculada da versão atual; decisões e revisões entram na etapa 4.
+CREATE TABLE IF NOT EXISTS cases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL CHECK (type IN ('PAYMENT','HERD','PURCHASE')),
+  assignee TEXT,
+  current_version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  created_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_by TEXT
+);
+
+-- Nunca é alterada: cada correção acrescenta uma versão.
+CREATE TABLE IF NOT EXISTS case_versions (
+  case_id INTEGER NOT NULL REFERENCES cases(id),
+  version INTEGER NOT NULL,
+  fields_json TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  created_by TEXT NOT NULL,
+  PRIMARY KEY (case_id, version)
+);
+
+-- Evidência do caso. O vínculo vale para a mensagem (edições e exclusões do mesmo ID externo vêm junto).
+-- Desvincular preenche unlinked_*; a linha fica como histórico.
+CREATE TABLE IF NOT EXISTS case_messages (
+  case_id INTEGER NOT NULL REFERENCES cases(id),
+  message_event_id INTEGER NOT NULL REFERENCES message_events(id),
+  linked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  linked_by TEXT NOT NULL,
+  unlinked_at TEXT,
+  unlinked_by TEXT,
+  PRIMARY KEY (case_id, message_event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_case_messages_event ON case_messages(message_event_id);
+CREATE INDEX IF NOT EXISTS idx_message_events_key ON message_events(connector, account, chat_id, external_id);
