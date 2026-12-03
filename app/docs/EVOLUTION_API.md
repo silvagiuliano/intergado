@@ -70,6 +70,7 @@ Use um número de WhatsApp de testes para enviar: integrações não oficiais po
 | `GET` | `/api/integrations/evolution/webhook` | Webhook configurado na instância: `enabled`, `url`, `events` e se há header `Authorization` (o token não é devolvido) |
 | `POST` | `/api/integrations/evolution/webhook` | Ativa o recebimento: aponta o webhook para `webhookUrl` com `Authorization: Bearer INGEST_TOKEN` e os eventos `MESSAGES_UPSERT` e `MESSAGES_EDITED` |
 | `POST` | `/api/ingest/evolution/webhook` | Chamado pelo Evolution, não pelo painel. Exige o `INGEST_TOKEN` |
+| `GET`, `POST` | `/api/cases/{id}/ask` | Pergunta de autorização do caso, enviada a uma conversa autorizada para captura |
 
 ## Verificado em 30/10/2026
 
@@ -104,6 +105,10 @@ O que o adaptador (`EvolutionWebhook`) faz, conferido no código do Evolution 2.
 Os anexos ficam `PENDING` e o `MediaDownloader` os baixa a cada 20 s por `POST /chat/getBase64FromMediaMessage`, mandando a mensagem completa guardada no JSON bruto (assim o Evolution não precisa do próprio banco). O arquivo vai para `MEDIA_DIR` (`/data/media` no volume do SQLite) em `AAAA/MM/<id>.<ext>`, com `sha256` e tamanho calculados do arquivo. Se o `sha256` difere do anunciado pelo WhatsApp, ou o arquivo passa de `MEDIA_MAX_BYTES` (50 MB), o anexo fica `FAILED` sem arquivo. Falha do conector é tentada de novo em 1, 5, 30 e 120 minutos; depois da quinta fica `FAILED` com o motivo, até um operador chamar `POST /api/messages/attachments/{id}/retry`. O arquivo baixado sai em `GET /api/messages/attachments/{id}/file`, sempre como download.
 
 Verificado em 02/12/2026 com o JAR e um SQLite temporário: `401` sem token, `201` na primeira entrega, `200` com o mesmo `id` na reentrega, conversa não autorizada e evento de conexão descartados, `apikey` fora do banco, webhook aceito pelo Evolution 2.3.7 local com header e eventos, e download recusado pelo Evolution (mensagem inventada) registrado como `PENDING` com nova tentativa em 1 minuto. **Não foi testado com um WhatsApp pareado**: a recepção real, a edição, a exclusão e o download de mídia verdadeira dependem disso.
+
+### Pergunta a partir do caso
+
+Etapa 5 do plano. **Perguntar no WhatsApp**, no caso, chama `POST /message/sendText` e guarda o `key.id` da resposta do Evolution. A pergunta volta pelo webhook como mensagem `fromMe` e entra no caso. A resposta de alguém que **cita** a pergunta traz esse ID em `contextInfo.stanzaId` e também entra no caso; uma resposta solta vai para a Entrada. O envio exige o WhatsApp conectado (`503` caso contrário) e só vai para grupos com captura autorizada. Verificado com o JAR simulando a pergunta e a resposta pelo webhook; **o envio real não foi testado**, porque o WhatsApp de teste não está pareado.
 
 ## Próximas fases (fora do escopo)
 

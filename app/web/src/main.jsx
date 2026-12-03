@@ -477,7 +477,7 @@ function AttachmentLine({ attachment: a, canOpen, onRetry, busy }) {
 }
 
 function MessageCard({ message: m, names = {}, selected, onSelect, canOpen, onRetry, busy, actions }) {
-  const author = person(m.senderName || names[m.sender], m.sender)
+  const author = m.sender === m.account ? 'Esta conta (app)' : person(m.senderName || names[m.sender], m.sender)
   return <article className={`message${m.eventType === 'DELETE' ? ' message-deleted' : ''}${selected ? ' message-selected' : ''}`}>
     {onSelect && <input type="checkbox" checked={selected} onChange={onSelect} aria-label={`Selecionar mensagem de ${author}`}/>}
     <div className="message-body">
@@ -651,6 +651,7 @@ function CaseDetail({ id, user, onExpired }) {
   const [error, setError] = useState('')
   const [editing, setEditing] = useState(false)
   const [recording, setRecording] = useState(null)
+  const [evidenceId, setEvidenceId] = useState(null)
   const types = useCaseTypes(onExpired)
   const fail = e => e instanceof Unauthorized ? onExpired() : setError(e.message)
   async function load() {
@@ -681,7 +682,8 @@ function CaseDetail({ id, user, onExpired }) {
       <div className="panel-head"><div><h2>Situação</h2><p>{c.status === 'VALIDATED' ? 'Aprovado e revisado na versão atual.' : c.status === 'REFUSED' ? 'Recusa registrada. Uma correção de valor ou escopo pede nova decisão.' : 'O que falta para o caso seguir.'}</p></div><CaseStatus summary={c}/></div>
       {c.pending.length > 0 && <ul className="case-pending-list">{c.pending.map(p => <li key={p.code} className={`pending-${p.code.toLowerCase()}`}>{p.detail}</li>)}</ul>}
     </section>
-    <DecisionPanel detail={detail} canEdit={canEdit} onDecide={() => setRecording('decision')} onReview={() => setRecording('review')}/>
+    <DecisionPanel detail={detail} canEdit={canEdit} onDecide={messageId => { setEvidenceId(messageId || null); setRecording('decision') }}
+      onReview={() => setRecording('review')} onAsk={() => setRecording('ask')}/>
     <section className="panel case-panel">
       <div className="panel-head"><div><h2>Campos da versão {c.version}</h2><p>Valores atuais. As versões anteriores estão no histórico abaixo.</p></div></div>
       <dl className="case-fields">{definition?.fields.map(f => <div key={f.name} className={!c.fields[f.name] && f.required ? 'field-missing' : ''}>
@@ -705,7 +707,8 @@ function CaseDetail({ id, user, onExpired }) {
         </li>
       })}</ol>
     </section>
-    {recording === 'decision' && <DecisionForm detail={detail} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
+    {recording === 'ask' && <AskForm detail={detail} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
+    {recording === 'decision' && <DecisionForm detail={detail} initialMessageId={evidenceId} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
     {recording === 'review' && <ReviewForm detail={detail} onClose={() => setRecording(null)} onSaved={updated => { setDetail(updated); setRecording(null) }} onExpired={onExpired}/>}
     {editing && types && <CaseForm types={types} detail={detail} onClose={() => setEditing(false)} onSaved={updated => { setDetail(updated); setEditing(false) }} onExpired={onExpired}/>}
   </>
@@ -713,12 +716,12 @@ function CaseDetail({ id, user, onExpired }) {
 
 const resultLabels = { APPROVED: 'Aprovado', REFUSED: 'Recusado', CANCELLED: 'Cancelada' }
 const resultBadges = { APPROVED: 'badge-validated', REFUSED: 'badge-refused', CANCELLED: 'badge-inactive' }
-const reasonLabels = { MISSING_DATA: 'Falta dado', AWAITING_DECISION: 'Falta decisão', AWAITING_REVIEW: 'Aguardando revisão', MEDIA_FAILED: 'Anexo com falha', MEDIA_PENDING: 'Anexo aguardando download', DECISION_WARNING: 'Aviso de alçada' }
+const reasonLabels = { MISSING_DATA: 'Falta dado', AWAITING_DECISION: 'Falta decisão', AWAITING_REVIEW: 'Aguardando revisão', MEDIA_FAILED: 'Anexo com falha', MEDIA_PENDING: 'Anexo aguardando download', DECISION_WARNING: 'Aviso de alçada', ANSWER_RECEIVED: 'Resposta recebida' }
 const openStatuses = ['AWAITING_DATA', 'AWAITING_DECISION', 'AWAITING_REVIEW']
 const describeRule = a => `${a.scope || 'qualquer destino'}, ${a.maxAmount ? `até ${money(a.maxAmount)}` : 'sem limite'}`
 const snippet = (text, size = 70) => !text ? '' : text.length > size ? `${text.slice(0, size)}…` : text
 
-function DecisionPanel({ detail, canEdit, onDecide, onReview }) {
+function DecisionPanel({ detail, canEdit, onDecide, onReview, onAsk }) {
   const c = detail.summary
   const byId = Object.fromEntries(detail.messages.map(m => [m.id, m]))
   const names = senderNames(detail.messages)
@@ -726,8 +729,9 @@ function DecisionPanel({ detail, canEdit, onDecide, onReview }) {
   return <section className="panel case-panel">
     <div className="panel-head"><div><h2>Decisão e revisão</h2><p>Decisão: quem autorizou, com a mensagem que prova. Revisão: quem conferiu campos e evidências desta versão.</p></div>
       {canEdit && <div className="heading-actions">
+        {c.type === 'PAYMENT' && <button type="button" className="secondary" onClick={onAsk} disabled={c.status === 'AWAITING_DATA'} title={c.status === 'AWAITING_DATA' ? 'Complete os dados antes' : undefined}>Perguntar no WhatsApp</button>}
         <button type="button" className="secondary" onClick={onReview} disabled={!!c.review || c.status === 'AWAITING_DATA'} title={c.review ? 'Versão já revisada' : c.status === 'AWAITING_DATA' ? 'Complete os dados antes' : undefined}>Registrar revisão</button>
-        <button type="button" className="primary" onClick={onDecide}>Registrar decisão</button>
+        <button type="button" className="primary" onClick={() => onDecide()}>Registrar decisão</button>
       </div>}</div>
     <div className="decision-grid">
       <div>
@@ -742,6 +746,18 @@ function DecisionPanel({ detail, canEdit, onDecide, onReview }) {
           : <dd className="muted">Não revisada.</dd>}
       </div>
     </div>
+    {detail.questions.length > 0 && <div className="questions">
+      <h3>Perguntas no WhatsApp</h3>
+      <ol>{detail.questions.map(q => <li key={q.id}>
+        <div className="version-head"><strong>{q.chatName || q.chatId}</strong><span>versão {q.version} · enviada em {dateTime(q.sentAt)} por {q.sentBy}</span></div>
+        {q.answers.length === 0 ? <p className="muted">Sem resposta citando a pergunta. Silêncio não é aprovação.</p>
+          : <ul className="answers">{q.answers.map(a => <li key={a.messageId} className={a.open ? 'answer-open' : ''}>
+              <span><strong>{person(a.senderName, a.sender)}</strong> · {dateTime(a.messageAt)}: “{snippet(a.text, 140)}”</span>
+              {a.open && canEdit ? <button type="button" className="link-button" onClick={() => onDecide(a.messageId)}>Registrar decisão com esta resposta</button>
+                : !a.open && <small className="muted">já considerada</small>}
+            </li>)}</ul>}
+      </li>)}</ol>
+    </div>}
     {(detail.decisions.length > 0 || detail.reviews.length > 0) && <ol className="versions decision-history">
       {[...detail.decisions.map(d => ({ kind: 'decision', at: d.recordedAt, d })), ...detail.reviews.map(r => ({ kind: 'review', at: r.reviewedAt, r }))]
         .sort((a, b) => b.at.localeCompare(a.at)).map(item => item.kind === 'decision'
@@ -759,11 +775,11 @@ function DecisionPanel({ detail, canEdit, onDecide, onReview }) {
   </section>
 }
 
-function DecisionForm({ detail, onClose, onSaved, onExpired }) {
+function DecisionForm({ detail, initialMessageId, onClose, onSaved, onExpired }) {
   const c = detail.summary
   const [rules, setRules] = useState([])
   const [result, setResult] = useState('APPROVED')
-  const [messageId, setMessageId] = useState('')
+  const [messageId, setMessageId] = useState(initialMessageId ? String(initialMessageId) : '')
   const [approverId, setApproverId] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -811,6 +827,38 @@ function DecisionForm({ detail, onClose, onSaved, onExpired }) {
   </Modal>
 }
 
+function AskForm({ detail, onClose, onSaved, onExpired }) {
+  const c = detail.summary
+  const [preview, setPreview] = useState(null)
+  const [chatId, setChatId] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const fail = e => e instanceof Unauthorized ? onExpired() : setError(e.message)
+  useEffect(() => {
+    readJson(`/api/cases/${c.id}/ask`).then(p => { setPreview(p); setChatId(p.chatId || '') }).catch(fail)
+  }, [])
+  async function submit(event) {
+    event.preventDefault()
+    setSaving(true); setError('')
+    try { onSaved(await postJson(`/api/cases/${c.id}/ask`, { version: c.version, chatId })) }
+    catch (e) { fail(e) }
+    finally { setSaving(false) }
+  }
+  return <Modal onClose={onClose} eyebrow={`${c.code} · VERSÃO ${c.version}`} title="Perguntar no WhatsApp"
+    intro="A mensagem vai para a conversa escolhida. A resposta que citar a pergunta entra no caso; a decisão só vale depois que alguém a registrar aqui.">
+    {!preview ? (error ? <div className="error" role="alert">{error}</div> : <p className="empty">Carregando...</p>)
+      : <form onSubmit={submit}>
+        <label>Conversa<select value={chatId} onChange={e => setChatId(e.target.value)} required>
+          <option value="">Escolha a conversa</option>
+          {preview.chats.map(ch => <option key={ch.chatId} value={ch.chatId}>{ch.name}</option>)}
+        </select><small className="field-help">Só conversas com captura autorizada: é por elas que a resposta volta ao app.</small></label>
+        <div><span className="field-label">Mensagem</span><pre className="question-preview">{preview.text}</pre></div>
+        {error && <div className="error" role="alert">{error}</div>}
+        <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancelar</button><button type="submit" className="primary" disabled={saving || !chatId}>{saving ? 'Enviando...' : 'Enviar pergunta'}</button></div>
+      </form>}
+  </Modal>
+}
+
 function ReviewForm({ detail, onClose, onSaved, onExpired }) {
   const c = detail.summary
   const [saving, setSaving] = useState(false)
@@ -843,7 +891,7 @@ function Pendencies({ onExpired }) {
   }
   useEffect(() => { load() }, [])
   // Open cases, plus closed ones with an active signal (warning or failed attachment).
-  const open = (items || []).filter(c => openStatuses.includes(c.status) || c.pending.some(p => p.code === 'DECISION_WARNING' || p.code === 'MEDIA_FAILED'))
+  const open = (items || []).filter(c => openStatuses.includes(c.status) || c.pending.some(p => ['DECISION_WARNING', 'MEDIA_FAILED', 'ANSWER_RECEIVED'].includes(p.code)))
   const counts = {}
   for (const c of open) for (const p of c.pending) counts[p.code] = (counts[p.code] || 0) + 1
   const visible = reason === 'ALL' ? open : open.filter(c => c.pending.some(p => p.code === reason))

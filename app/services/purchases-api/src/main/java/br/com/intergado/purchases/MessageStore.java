@@ -94,7 +94,25 @@ public class MessageStore {
                 """, id, position, (a.kind() == null ? AttachmentKind.OTHER : a.kind()).name(), blank(a.mimeType()),
                 blank(a.fileName()), a.sizeBytes(), blank(a.mediaRef()), blank(a.sha256()));
         }
+        linkQuestionMessages(id, null);
         return new Result(id, Outcome.STORED);
+    }
+
+    /**
+     * Links to its case the question the app sent (it comes back through the webhook) and every reply that quotes it.
+     * Limited to one event or one question. A message someone already linked or unlinked on that case is left alone.
+     */
+    public void linkQuestionMessages(Long eventId, Long questionId) {
+        jdbc.update("""
+            INSERT INTO case_messages (case_id, message_event_id, linked_by)
+            SELECT DISTINCT q.case_id, e.id, 'whatsapp' FROM case_questions q
+            JOIN message_events e ON e.connector = q.connector AND e.chat_id = q.chat_id
+              AND (e.external_id = q.external_id OR e.quoted_external_id = q.external_id)
+            WHERE e.event_type = 'NEW' AND (? IS NULL OR e.id = ?) AND (? IS NULL OR q.id = ?)
+              AND NOT EXISTS (SELECT 1 FROM case_messages cm JOIN message_events l ON l.id = cm.message_event_id
+                              WHERE cm.case_id = q.case_id AND %s)
+            ON CONFLICT (case_id, message_event_id) DO NOTHING
+            """.formatted(SAME_MESSAGE), eventId, eventId, questionId, questionId);
     }
 
     /**

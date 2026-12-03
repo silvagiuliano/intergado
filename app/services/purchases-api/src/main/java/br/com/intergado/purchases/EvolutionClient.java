@@ -70,9 +70,11 @@ public class EvolutionClient {
         return new Connection(instance, after.state(), text(qrcode, "pairingCode"), text(qrcode, "base64"));
     }
 
-    public void sendText(String number, String text) {
-        client().post().uri("/message/sendText/{instance}", instance()).contentType(MediaType.APPLICATION_JSON)
-            .body(Map.of("number", number, "text", text)).retrieve().toBodilessEntity();
+    /** Returns the id WhatsApp gave the sent message (key.id), so a reply quoting it can be recognized; null if absent. */
+    public String sendText(String number, String text) {
+        Map<?, ?> body = client().post().uri("/message/sendText/{instance}", instance()).contentType(MediaType.APPLICATION_JSON)
+            .body(Map.of("number", number, "text", text)).retrieve().body(Map.class);
+        return body != null && body.get("key") instanceof Map<?, ?> key ? text(key, "id") : null;
     }
 
     public List<Group> groups() {

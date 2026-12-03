@@ -99,8 +99,16 @@ public class CaseService {
 
     public record Version(int version, Map<String, String> fields, String reason, String createdAt, String createdBy) {}
 
+    /** A reply that quotes a question; open while no decision uses it as evidence or was recorded after it arrived. */
+    public record Answer(long messageId, String sender, String senderName, String text, String messageAt, String receivedAt,
+                         boolean open) {}
+
+    /** A question sent on WhatsApp from the case, with the replies that quote it (only those still linked). */
+    public record Question(long id, int version, String chatId, String chatName, String text, String sentAt, String sentBy,
+                           List<Answer> answers) {}
+
     public record Detail(Summary summary, List<Version> versions, List<MessageStore.MessageEvent> messages,
-                         List<Decision> decisions, List<Review> reviews) {}
+                         List<Decision> decisions, List<Review> reviews, List<Question> questions) {}
 
     public record DecisionInput(Integer version, String result, Long approverId, String authorName, Long evidenceMessageId,
                                 Instant decidedAt, String note) {}
@@ -215,7 +223,8 @@ public class CaseService {
         Summary base = summary(id);
         Facts facts = facts(id);
         return new Detail(withState(base, facts), facts.versions().getOrDefault(id, List.of()), messages.forCase(id),
-            newestFirst(facts.decisions().getOrDefault(id, List.of())), newestFirst(facts.reviews().getOrDefault(id, List.of())));
+            newestFirst(facts.decisions().getOrDefault(id, List.of())), newestFirst(facts.reviews().getOrDefault(id, List.of())),
+            newestFirst(questions(facts, id)));
     }
 
     /**
@@ -297,7 +306,8 @@ public class CaseService {
 
     /** Versions (newest first), decisions and reviews (oldest first) and attachment counts of one case, or of all. */
     private record Facts(Map<Long, List<Version>> versions, Map<Long, List<Decision>> decisions,
-                         Map<Long, List<Review>> reviews, Map<Long, Map<String, Integer>> media) {}
+                         Map<Long, List<Review>> reviews, Map<Long, Map<String, Integer>> media,
+                         Map<Long, List<Question>> questions) {}
 
     private Facts facts(Long id) {
         Map<Long, List<Version>> versions = group(jdbc.query(
@@ -314,7 +324,41 @@ public class CaseService {
             "SELECT * FROM reviews WHERE (? IS NULL OR case_id = ?) ORDER BY case_id, id",
             (rs, row) -> Map.entry(rs.getLong("case_id"), new Review(rs.getLong("id"), rs.getInt("version"),
                 rs.getString("reviewed_by"), rs.getString("reviewed_at"), rs.getString("note"))), id, id));
-        return new Facts(versions, decisions, reviews, mediaByCase(id));
+        // Replies: messages still linked to the case that quote one of its questions, never our own (the account).
+        Map<Long, List<Map.Entry<Long, Answer>>> replies = new HashMap<>();
+        jdbc.query("""
+            SELECT q.id AS question_id, e.id, e.sender, e.sender_name, e.text, e.message_at, e.received_at FROM case_questions q
+            JOIN message_events e ON e.connector = q.connector AND e.chat_id = q.chat_id AND e.quoted_external_id = q.external_id
+            WHERE e.event_type = 'NEW' AND e.sender <> e.account AND (? IS NULL OR q.case_id = ?)
+              AND EXISTS (SELECT 1 FROM case_messages cm JOIN message_events l ON l.id = cm.message_event_id
+                          WHERE cm.case_id = q.case_id AND cm.unlinked_at IS NULL AND l.connector = e.connector
+                            AND l.account = e.account AND l.chat_id = e.chat_id AND l.external_id = e.external_id)
+            ORDER BY e.message_at, e.id
+            """, rs -> {
+                replies.computeIfAbsent(rs.getLong("question_id"), k -> new ArrayList<>()).add(Map.entry(rs.getLong("id"),
+                    new Answer(rs.getLong("id"), rs.getString("sender"), rs.getString("sender_name"), rs.getString("text"),
+                        rs.getString("message_at"), rs.getString("received_at"), false)));
+            }, id, id);
+        Map<Long, List<Question>> questions = group(jdbc.query("""
+            SELECT q.*, c.name AS chat_name FROM case_questions q
+            LEFT JOIN authorized_chats c ON c.connector = q.connector AND c.chat_id = q.chat_id
+            WHERE (? IS NULL OR q.case_id = ?) ORDER BY q.case_id, q.id
+            """, (rs, row) -> {
+                long caseId = rs.getLong("case_id");
+                List<Decision> recorded = decisions.getOrDefault(caseId, List.of());
+                List<Answer> answers = replies.getOrDefault(rs.getLong("id"), List.of()).stream().map(Map.Entry::getValue)
+                    .map(a -> new Answer(a.messageId(), a.sender(), a.senderName(), a.text(), a.messageAt(), a.receivedAt(),
+                        recorded.stream().noneMatch(d -> Objects.equals(d.evidenceMessageId(), a.messageId())
+                            || d.recordedAt().compareTo(a.receivedAt()) > 0)))
+                    .toList();
+                return Map.entry(caseId, new Question(rs.getLong("id"), rs.getInt("version"), rs.getString("chat_id"),
+                    rs.getString("chat_name"), rs.getString("text"), rs.getString("sent_at"), rs.getString("sent_by"), answers));
+            }, id, id));
+        return new Facts(versions, decisions, reviews, mediaByCase(id), questions);
+    }
+
+    private static List<Question> questions(Facts facts, long id) {
+        return facts.questions().getOrDefault(id, List.of());
     }
 
     private static <T> List<T> newestFirst(List<T> oldestFirst) {
@@ -389,6 +433,10 @@ public class CaseService {
         Decision inForce = last == null || Result.CANCELLED.name().equals(last.result()) ? null : last;
         boolean outdated = decisions.stream().anyMatch(d -> !sameScope.contains(d.version()));
 
+        List<Question> questions = facts.questions().getOrDefault(c.id(), List.of());
+        List<Answer> open = questions.stream().flatMap(q -> q.answers().stream()).filter(Answer::open).toList();
+        boolean unanswered = questions.stream().anyMatch(q -> sameScope.contains(q.version()) && q.answers().isEmpty());
+
         List<Pending> pending = new ArrayList<>();
         List<String> missing = type.fields.stream().filter(f -> f.required() && !c.fields().containsKey(f.name()))
             .map(f -> f.label().replace(" (R$)", "").toLowerCase()).toList();
@@ -408,6 +456,7 @@ public class CaseService {
             String why = last != null ? "Decisão cancelada; falta nova decisão"
                 : outdated ? "Valor ou escopo mudou depois da última decisão; falta decisão para a versão " + c.version()
                 : "Nenhuma decisão registrada";
+            if (open.isEmpty() && unanswered) why += "; pergunta enviada no WhatsApp, sem resposta";
             pending.add(new Pending("AWAITING_DECISION", why));
         } else if (Result.REFUSED.name().equals(inForce.result())) {
             status = Status.REFUSED;
@@ -416,6 +465,13 @@ public class CaseService {
             pending.add(new Pending("AWAITING_REVIEW", "Aprovado por " + inForce.authorName() + "; falta a revisão da versão " + c.version()));
         } else {
             status = Status.VALIDATED;
+        }
+        if (!open.isEmpty()) {
+            Answer first = open.get(0);
+            String who = first.senderName() != null ? first.senderName() : first.sender().split("@")[0];
+            pending.add(new Pending("ANSWER_RECEIVED", open.size() == 1
+                ? "Resposta de " + who + " à pergunta: \u201c" + shorten(first.text(), 80) + "\u201d; registre a decisão"
+                : open.size() + " respostas à pergunta no WhatsApp; registre a decisão"));
         }
         if (inForce != null && Result.APPROVED.name().equals(inForce.result()) && !"MATCH".equals(inForce.competence())) {
             pending.add(new Pending("DECISION_WARNING", "Aviso: " + inForce.competenceNote()));
@@ -519,6 +575,12 @@ public class CaseService {
 
     private Map<String, String> parse(String text) {
         return Optional.ofNullable(text).map(t -> (Map<String, String>) json.readValue(t, FIELDS)).orElseGet(LinkedHashMap::new);
+    }
+
+    private static String shorten(String text, int size) {
+        if (text == null) return "";
+        String line = text.replaceAll("\\s+", " ").trim();
+        return line.length() > size ? line.substring(0, size) + "\u2026" : line;
     }
 
     private static String blank(String value) {

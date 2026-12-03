@@ -41,6 +41,8 @@ public enum Role {
         // The approval matrix has names and phones: OPERADOR reads it to record decisions, only ADMIN changes it.
         boolean read = method.equals("GET") || method.equals("HEAD") || method.equals("OPTIONS");
         if (under(path, "/api/approvers")) return read ? OPERADOR : ADMIN;
+        // The question preview lists the authorized chats.
+        if (path.matches("/api/cases/\\d+/ask")) return OPERADOR;
         if (read) return LEITOR;
         if (under(path, "/api/purchases") || under(path, "/api/farms") || under(path, "/api/cases")) return OPERADOR;
         return ADMIN;

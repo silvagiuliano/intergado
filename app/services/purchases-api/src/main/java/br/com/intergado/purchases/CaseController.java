@@ -28,9 +28,11 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/cases")
 public class CaseController {
     private final CaseService cases;
+    private final QuestionService questions;
 
-    public CaseController(CaseService cases) {
+    public CaseController(CaseService cases, QuestionService questions) {
         this.cases = cases;
+        this.questions = questions;
     }
 
     public record CreateInput(@NotBlank String type, Map<String, String> fields, @Size(max = 500) String reason,
@@ -42,6 +44,8 @@ public class CaseController {
     public record LinkInput(@NotNull @Size(min = 1, max = 100) List<Long> messageIds) {}
 
     public record ReviewInput(@NotNull Integer version, @Size(max = 500) String note) {}
+
+    public record AskInput(@NotNull Integer version, @NotBlank @Size(max = 200) String chatId) {}
 
     @GetMapping("/types")
     public List<CaseService.TypeView> types() {
@@ -89,6 +93,18 @@ public class CaseController {
     @PostMapping("/{id}/reviews")
     public CaseService.Detail review(@PathVariable long id, @Valid @RequestBody ReviewInput input, HttpServletRequest request) {
         return cases.review(id, input.version(), input.note(), user(request));
+    }
+
+    /** Text and chats for the WhatsApp question; OPERADOR (Role), since it lists the authorized chats. */
+    @GetMapping("/{id}/ask")
+    public QuestionService.Preview askPreview(@PathVariable long id) {
+        return questions.preview(id);
+    }
+
+    /** Sends the question; the reply that quotes it is linked to the case as a decision candidate. */
+    @PostMapping("/{id}/ask")
+    public CaseService.Detail ask(@PathVariable long id, @Valid @RequestBody AskInput input, HttpServletRequest request) {
+        return questions.ask(id, input.version(), input.chatId(), user(request));
     }
 
     private static String user(HttpServletRequest request) {

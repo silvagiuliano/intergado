@@ -216,3 +216,21 @@ CREATE TABLE IF NOT EXISTS reviews (
 );
 
 CREATE INDEX IF NOT EXISTS idx_decisions_case ON decisions(case_id, id);
+
+-- Pergunta enviada pelo WhatsApp a partir do caso (etapa 5). external_id é o ID da mensagem devolvido pelo conector:
+-- a resposta que citar essa mensagem é vinculada ao caso e fica como candidata a decisão até alguém registrar.
+CREATE TABLE IF NOT EXISTS case_questions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER NOT NULL REFERENCES cases(id),
+  version INTEGER NOT NULL,
+  connector TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  sent_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  sent_by TEXT NOT NULL,
+  UNIQUE (connector, chat_id, external_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_case_questions_case ON case_questions(case_id, id);
+CREATE INDEX IF NOT EXISTS idx_message_events_quoted ON message_events(connector, chat_id, quoted_external_id);
