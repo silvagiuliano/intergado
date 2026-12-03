@@ -166,6 +166,8 @@ O Quarkus exige Maven 3.9 ou superior. `./dev-quarkus.sh` usa o Maven Wrapper do
 | POST | `/api/ingest/messages` | Entrada de mensagens dos conectores, com `Authorization: Bearer INGEST_TOKEN`; só conversas autorizadas são gravadas |
 | GET | `/api/messages` | Mensagens gravadas (`OPERADOR`) |
 | GET/POST | `/api/integrations/ingest-chats` | Conversas autorizadas para captura (`ADMIN`) |
+| POST | `/api/ingest/evolution/webhook` | Webhook do Evolution, com o mesmo token; ativado por `POST /api/integrations/evolution/webhook` (`ADMIN`) |
+| GET | `/api/messages/attachments/{id}/file` | Anexo baixado para `MEDIA_DIR`; `POST .../retry` devolve à fila um anexo com falha (`OPERADOR`) |
 | GET | `/api/farms` | Lista fazendas e seus saldos datados |
 | GET | `/api/farms/{id}` | Detalhe de uma fazenda |
 | POST | `/api/farms` | Cadastra fazenda, data, saldos e fontes |

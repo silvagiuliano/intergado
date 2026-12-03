@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,9 +28,15 @@ public class IntegrationController {
     private final WhatsAppNotifier whatsApp;
     private final TelegramClient telegram;
     private final TelegramNotifier telegramNotifier;
+    private final String ingestToken;
+
+    /** Events that carry messages: new ones (upsert) and edits/deletions (edited, as protocolMessage). */
+    static final List<String> WEBHOOK_EVENTS = List.of("MESSAGES_UPSERT", "MESSAGES_EDITED");
 
     public IntegrationController(IntegrationSettings settings, EvolutionClient evolution, WhatsAppNotifier whatsApp,
-                                 TelegramClient telegram, TelegramNotifier telegramNotifier) {
+                                 TelegramClient telegram, TelegramNotifier telegramNotifier,
+                                 @Value("${app.ingest.token:}") String ingestToken) {
+        this.ingestToken = ingestToken == null ? "" : ingestToken.trim();
         this.settings = settings;
         this.evolution = evolution;
         this.whatsApp = whatsApp;
@@ -68,6 +75,20 @@ public class IntegrationController {
     public EvolutionClient.Connection logout() {
         evolution.logout();
         return evolution.state();
+    }
+
+    @GetMapping("/evolution/webhook")
+    public EvolutionClient.Webhook webhook() {
+        return evolution.webhook();
+    }
+
+    /** Turns on message capture: Evolution starts posting to the app, which keeps only the authorized chats. */
+    @PostMapping("/evolution/webhook")
+    public EvolutionClient.Webhook enableWebhook() {
+        if (ingestToken.length() < IngestController.MIN_TOKEN_LENGTH) {
+            throw new IllegalStateException("Defina INGEST_TOKEN no .env (24 caracteres ou mais) e reinicie o purchases-api.");
+        }
+        return evolution.setWebhook(settings.get("evolution", "webhookUrl"), ingestToken, WEBHOOK_EVENTS);
     }
 
     @PostMapping("/evolution/test")

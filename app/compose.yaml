@@ -22,6 +22,10 @@ services:
       WHATSAPP_NOTIFY_STATUSES: ${WHATSAPP_NOTIFY_STATUSES:-}
       # Entrada de mensagens dos conectores (WhatsApp): token Bearer em /api/ingest/*
       INGEST_TOKEN: ${INGEST_TOKEN:-}
+      EVOLUTION_WEBHOOK_URL: ${EVOLUTION_WEBHOOK_URL:-http://purchases-api:8080/api/ingest/evolution/webhook}
+      # Anexos das mensagens, no mesmo volume do SQLite
+      MEDIA_DIR: /data/media
+      MEDIA_MAX_BYTES: ${MEDIA_MAX_BYTES:-52428800}
       # Telegram: Bot API pública, precisa de saída para api.telegram.org
       TELEGRAM_API_URL: ${TELEGRAM_API_URL:-https://api.telegram.org}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}

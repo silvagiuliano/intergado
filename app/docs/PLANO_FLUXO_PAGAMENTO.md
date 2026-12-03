@@ -78,4 +78,5 @@ Nenhuma trava as etapas 1 a 3:
 | Etapa | Situação |
 | --- | --- |
 | 1 | Concluída em 02/12/2026: tabelas `authorized_chats`, `message_events` e `attachments`; `POST /api/ingest/messages` (token `INGEST_TOKEN`), `GET /api/messages` e `/api/integrations/ingest-chats`. Testes em `MessageStoreTest` e `RoleTest`. |
-| 2 a 7 | Não iniciadas |
+| 2 | Concluída em 02/12/2026: `POST /api/ingest/evolution/webhook` (`EvolutionWebhook`), ativação do webhook por `POST /api/integrations/evolution/webhook`, download de anexos para `MEDIA_DIR` com novas tentativas (`MediaDownloader`), arquivo e nova tentativa em `/api/messages/attachments/{id}`. Testes em `EvolutionWebhookTest` e `MediaDownloaderTest`. Falta o teste com WhatsApp pareado. |
+| 3 a 7 | Não iniciadas |

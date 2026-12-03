@@ -99,4 +99,4 @@ Esses comandos mantêm os dados. **Não use `docker compose down -v` se quiser p
 
 Observe clareza dos indicadores, nomes das categorias e status, facilidade de localizar uma compra, dados necessários no cadastro e fluxo real de aprovação da fazenda. Registre também quais campos precisam identificar fazenda, pasto, produto e responsável para integrar futuramente as planilhas.
 
-IA, OpenSearch, Realtec, perfis por fazenda, recebimento de mensagens de WhatsApp e a importação completa das planilhas não fazem parte desta versão. O WhatsApp tem apenas envio de teste pelo Evolution API.
+IA, OpenSearch, Realtec, perfis por fazenda e a importação completa das planilhas não fazem parte desta versão. O WhatsApp envia mensagens de teste e recebe mensagens das conversas autorizadas, que ficam gravadas com os anexos. Casos de pagamento, decisão, revisão, alçadas, a pergunta pelo WhatsApp, o sinal de duplicidade, a execução financeira e a importação de conversas exportadas ainda não existem.

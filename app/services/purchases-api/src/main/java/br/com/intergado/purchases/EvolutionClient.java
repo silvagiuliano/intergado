@@ -1,6 +1,7 @@
 package br.com.intergado.purchases;
 
 import java.time.Duration;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,7 +11,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
-/** Minimal client for Evolution API v2 (instance, pairing and text messages). */
+/** Minimal client for Evolution API v2 (instance, pairing, text messages, webhook and media download). */
 @Component
 public class EvolutionClient {
     private static final String INTEGRATION = "evolution";
@@ -88,6 +89,44 @@ public class EvolutionClient {
             .filter(group -> group.id() != null)
             .sorted((a, b) -> String.CASE_INSENSITIVE_ORDER.compare(String.valueOf(a.subject()), String.valueOf(b.subject())))
             .toList();
+    }
+
+    /** Media downloaded from WhatsApp through Evolution; Evolution returns it as base64 in JSON. */
+    public record Media(byte[] bytes, String mimeType, String fileName) {}
+
+    /** Webhook as Evolution reports it; the headers (they carry the ingest token) are not returned. */
+    public record Webhook(boolean enabled, String url, List<String> events, boolean authorizationHeader) {}
+
+    /** request = { message: { key, message }, convertToMp4 }: with the full message Evolution does not need its own database. */
+    public Media downloadMedia(Object request) {
+        Map<?, ?> body = client().post().uri("/chat/getBase64FromMediaMessage/{instance}", instance())
+            .contentType(MediaType.APPLICATION_JSON).body(request).retrieve().body(Map.class);
+        String base64 = text(body, "base64");
+        if (base64 == null || base64.isBlank()) throw new IllegalStateException("Evolution API não devolveu o arquivo");
+        return new Media(Base64.getMimeDecoder().decode(base64), text(body, "mimetype"), text(body, "fileName"));
+    }
+
+    public Webhook webhook() {
+        Map<?, ?> body = client().get().uri("/webhook/find/{instance}", instance()).retrieve().body(Map.class);
+        if (body == null) return new Webhook(false, null, List.of(), false);
+        List<String> events = body.get("events") instanceof List<?> list ? list.stream().map(String::valueOf).toList() : List.of();
+        boolean authorization = body.get("headers") instanceof Map<?, ?> headers
+            && headers.keySet().stream().anyMatch(name -> "authorization".equalsIgnoreCase(String.valueOf(name)));
+        return new Webhook(Boolean.TRUE.equals(body.get("enabled")), text(body, "url"), events, authorization);
+    }
+
+    /** Points the instance webhook at the app, sending the ingest token as a Bearer header. */
+    public Webhook setWebhook(String url, String token, List<String> events) {
+        Map<String, Object> webhook = new LinkedHashMap<>();
+        webhook.put("enabled", true);
+        webhook.put("url", url);
+        webhook.put("headers", Map.of("Authorization", "Bearer " + token));
+        webhook.put("byEvents", false);
+        webhook.put("base64", false);
+        webhook.put("events", events);
+        client().post().uri("/webhook/set/{instance}", instance()).contentType(MediaType.APPLICATION_JSON)
+            .body(Map.of("webhook", webhook)).retrieve().toBodilessEntity();
+        return webhook();
     }
 
     public void logout() {

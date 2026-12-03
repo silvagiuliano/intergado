@@ -120,8 +120,12 @@ CREATE TABLE IF NOT EXISTS attachments (
   status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','AVAILABLE','FAILED')),
   storage_path TEXT,
   error TEXT,
+  -- Download pelo conector: tentativas feitas e quando tentar de novo. FAILED volta a PENDING pela rota de nova tentativa.
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
   transcription TEXT,
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (message_event_id, position)
 );
 
+CREATE INDEX IF NOT EXISTS idx_attachments_pending ON attachments(status, next_attempt_at);

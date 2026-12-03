@@ -49,10 +49,14 @@ public class IntegrationSettings {
                 new Field("groups", "Grupos de destino", FieldType.GROUP_LIST, "WHATSAPP_GROUPS", "", null,
                     "Identificadores dos grupos (terminam em @g.us), um por linha. Use \"Buscar grupos\" com o WhatsApp conectado; o número que envia precisa participar do grupo."),
                 new Field("notifyStatuses", "Status que geram aviso", FieldType.STATUS_LIST, "WHATSAPP_NOTIFY_STATUSES",
-                    ALL_STATUSES, null, "Avisar quando a solicitação passar para um destes status.")),
+                    ALL_STATUSES, null, "Avisar quando a solicitação passar para um destes status."),
+                new Field("webhookUrl", "Endereço do webhook (recebimento)", FieldType.TEXT, "EVOLUTION_WEBHOOK_URL",
+                    "http://purchases-api:8080/api/ingest/evolution/webhook", "https?://\\S{3,300}",
+                    "Para onde o Evolution manda as mensagens recebidas, visto de dentro do contêiner do Evolution. No Compose: http://purchases-api:8080/api/ingest/evolution/webhook. Com o Spring Boot fora do Docker: http://host.docker.internal:8080/api/ingest/evolution/webhook.")),
             List.of(
                 new EnvInfo("URL do Evolution API", "EVOLUTION_API_URL", false, "http://127.0.0.1:8090"),
-                new EnvInfo("Chave global do Evolution API", "EVOLUTION_API_KEY", true, ""))));
+                new EnvInfo("Chave global do Evolution API", "EVOLUTION_API_KEY", true, ""),
+                new EnvInfo("Token da entrada de mensagens", "INGEST_TOKEN", true, ""))));
         DEFINITIONS.put("telegram", new Definition("telegram", "Telegram · Bot API",
             "Envio de mensagens pelo bot do Telegram. As mensagens só vão para as conversas e os grupos cadastrados.",
             List.of(

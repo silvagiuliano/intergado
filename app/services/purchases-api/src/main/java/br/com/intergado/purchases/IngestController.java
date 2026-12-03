@@ -9,18 +9,27 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.InvalidMediaTypeException;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -41,10 +50,12 @@ public class IngestController {
     private static final String CONNECTOR = "[a-z0-9_-]{1,40}";
 
     private final MessageStore store;
+    private final MediaDownloader media;
     private final byte[] token;
 
-    public IngestController(MessageStore store, @Value("${app.ingest.token:}") String token) {
+    public IngestController(MessageStore store, MediaDownloader media, @Value("${app.ingest.token:}") String token) {
         this.store = store;
+        this.media = media;
         String trimmed = token == null ? "" : token.trim();
         if (!trimmed.isEmpty() && trimmed.length() < MIN_TOKEN_LENGTH) {
             log.error("INGEST_TOKEN tem menos de {} caracteres; a entrada de mensagens fica desativada.", MIN_TOKEN_LENGTH);
@@ -111,6 +122,49 @@ public class IngestController {
             case IGNORED_CHAT -> HttpStatus.ACCEPTED;
         };
         return ResponseEntity.status(status).body(result);
+    }
+
+    /** Evolution API webhook (messages.upsert, messages.edited). Events without a message are acknowledged and dropped. */
+    @PostMapping("/api/ingest/evolution/webhook")
+    public ResponseEntity<Map<String, Object>> evolution(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+                                                         @RequestBody JsonNode payload) {
+        requireToken(authorization);
+        var message = EvolutionWebhook.convert(payload, Instant.now());
+        if (message.isEmpty()) return ResponseEntity.ok(Map.of("outcome", "IGNORED_EVENT"));
+        if (message.get().rawJson().length() > MAX_RAW_CHARS) {
+            log.warn("Webhook do Evolution acima de 256 KB descartado (conversa {}, mensagem {})", message.get().chatId(), message.get().externalId());
+            throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "Conteúdo bruto acima de 256 KB");
+        }
+        var result = store.ingest(message.get());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", result.id());
+        body.put("outcome", result.outcome());
+        return ResponseEntity.status(result.outcome() == MessageStore.Outcome.STORED ? HttpStatus.CREATED : HttpStatus.OK).body(body);
+    }
+
+    @GetMapping("/api/messages/attachments/{id}/file")
+    public ResponseEntity<Resource> attachmentFile(@PathVariable long id) {
+        var file = store.mediaFile(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Anexo não baixado"));
+        Path path = media.resolve(file.storagePath());
+        if (!Files.isRegularFile(path)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Arquivo ausente no volume de mídia");
+        MediaType type;
+        try {
+            type = file.mimeType() == null ? MediaType.APPLICATION_OCTET_STREAM : MediaType.parseMediaType(file.mimeType());
+        } catch (InvalidMediaTypeException error) {
+            type = MediaType.APPLICATION_OCTET_STREAM;
+        }
+        String name = file.fileName() != null ? file.fileName() : "anexo-" + id + MediaDownloader.extension(file.mimeType());
+        // attachment, never inline: files come from outside and must not run as a page of this site.
+        return ResponseEntity.ok().contentType(type)
+            .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name, StandardCharsets.UTF_8).build().toString())
+            .header("X-Content-Type-Options", "nosniff")
+            .body(new FileSystemResource(path));
+    }
+
+    @PostMapping("/api/messages/attachments/{id}/retry")
+    public Map<String, Object> retryAttachment(@PathVariable long id) {
+        if (!store.retryMedia(id)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Só anexos com falha voltam para a fila");
+        return Map.of("id", id, "status", "PENDING");
     }
 
     @GetMapping("/api/messages")

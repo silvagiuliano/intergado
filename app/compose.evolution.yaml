@@ -12,6 +12,9 @@ services:
     restart: unless-stopped
     ports:
       - "${EVOLUTION_LISTEN_HOST:-127.0.0.1}:${EVOLUTION_PORT:-8090}:8080"
+    # Webhook para o Spring Boot rodando fora do Docker (dev-purchases.sh): http://host.docker.internal:8080/...
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       SERVER_URL: http://localhost:${EVOLUTION_PORT:-8090}
       AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:?Defina EVOLUTION_API_KEY no .env}

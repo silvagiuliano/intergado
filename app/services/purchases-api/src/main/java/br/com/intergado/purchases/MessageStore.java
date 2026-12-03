@@ -7,6 +7,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -37,12 +38,18 @@ public class MessageStore {
     public record Result(Long id, Outcome outcome) {}
 
     public record Attachment(long id, int position, String kind, String mimeType, String fileName, Long sizeBytes,
-                             String sha256, String status, String error, String transcription) {}
+                             String sha256, String status, String error, int attempts, String transcription) {}
 
     public record MessageEvent(long id, String connector, String account, String chatId, String chatName, String externalId,
                                String eventType, String sender, String senderName, String originalAuthor,
                                boolean forwarded, String quotedExternalId, String messageAt, String capturedAt,
                                String receivedAt, String text, List<Attachment> attachments) {}
+
+    /** An attachment waiting for download, with what the connector needs to fetch it again. */
+    public record PendingMedia(long id, String connector, String mediaRef, String declaredSha256, Long declaredSize,
+                               String mimeType, String rawJson, int attempts) {}
+
+    public record MediaFile(long id, String storagePath, String mimeType, String fileName) {}
 
     public record Chat(String connector, String chatId, String name, boolean active, String updatedAt, String updatedBy) {}
 
@@ -142,6 +149,54 @@ public class MessageStore {
         return chats().stream().filter(c -> c.connector().equals(connector) && c.chatId().equals(chatId)).findFirst().orElseThrow();
     }
 
+    /** Pending downloads of one connector whose next attempt is due, oldest first. */
+    public List<PendingMedia> dueMedia(String connector, Instant now, int limit) {
+        return jdbc.query("""
+            SELECT a.id, e.connector, a.media_ref, a.sha256, a.size_bytes, a.mime_type, e.raw_json, a.attempts
+            FROM attachments a JOIN message_events e ON e.id = a.message_event_id
+            WHERE a.status = 'PENDING' AND e.connector = ? AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= ?)
+            ORDER BY a.id LIMIT ?
+            """, (rs, row) -> {
+                long size = rs.getLong("size_bytes");
+                Long declared = rs.wasNull() ? null : size;
+                return new PendingMedia(rs.getLong("id"), rs.getString("connector"), rs.getString("media_ref"),
+                    rs.getString("sha256"), declared, rs.getString("mime_type"), rs.getString("raw_json"), rs.getInt("attempts"));
+            }, connector, TIMESTAMP.format(now), limit);
+    }
+
+    /** The file is on the volume; sha256 and size are the ones computed from it. */
+    public void mediaStored(long id, String storagePath, String sha256, long size, String mimeType) {
+        jdbc.update("""
+            UPDATE attachments SET status = 'AVAILABLE', storage_path = ?, sha256 = ?, size_bytes = ?,
+              mime_type = coalesce(mime_type, ?), error = NULL, attempts = attempts + 1, next_attempt_at = NULL, updated_at = %s
+            WHERE id = ?
+            """.formatted(AuthController.NOW), storagePath, sha256, size, blank(mimeType), id);
+    }
+
+    /** next == null means no more automatic attempts: the attachment becomes FAILED until someone asks to retry. */
+    public void mediaFailed(long id, String error, Instant next) {
+        String message = error == null ? "Falha sem detalhe" : error.length() > 500 ? error.substring(0, 500) : error;
+        jdbc.update("""
+            UPDATE attachments SET status = ?, error = ?, attempts = attempts + 1, next_attempt_at = ?, updated_at = %s
+            WHERE id = ?
+            """.formatted(AuthController.NOW), next == null ? "FAILED" : "PENDING", message,
+            next == null ? null : TIMESTAMP.format(next), id);
+    }
+
+    /** A failed download goes back to the queue with a fresh attempt count; returns false if it was not FAILED. */
+    public boolean retryMedia(long id) {
+        return jdbc.update("""
+            UPDATE attachments SET status = 'PENDING', attempts = 0, next_attempt_at = NULL, updated_at = %s
+            WHERE id = ? AND status = 'FAILED'
+            """.formatted(AuthController.NOW), id) == 1;
+    }
+
+    public Optional<MediaFile> mediaFile(long id) {
+        return jdbc.query("SELECT id, storage_path, mime_type, file_name FROM attachments WHERE id = ? AND status = 'AVAILABLE'",
+            (rs, row) -> new MediaFile(rs.getLong("id"), rs.getString("storage_path"), rs.getString("mime_type"),
+                rs.getString("file_name")), id).stream().findFirst();
+    }
+
     private MessageEvent mapEvent(ResultSet rs, int row) throws SQLException {
         return new MessageEvent(rs.getLong("id"), rs.getString("connector"), rs.getString("account"), rs.getString("chat_id"),
             rs.getString("chat_name"), rs.getString("external_id"), rs.getString("event_type"), rs.getString("sender"),
@@ -154,7 +209,7 @@ public class MessageStore {
         Long sizeBytes = rs.wasNull() ? null : size;
         return new Attachment(rs.getLong("id"), rs.getInt("position"), rs.getString("kind"), rs.getString("mime_type"),
             rs.getString("file_name"), sizeBytes, rs.getString("sha256"), rs.getString("status"),
-            rs.getString("error"), rs.getString("transcription"));
+            rs.getString("error"), rs.getInt("attempts"), rs.getString("transcription"));
     }
 
     private static String blank(String value) {

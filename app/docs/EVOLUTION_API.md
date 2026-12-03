@@ -67,6 +67,9 @@ Use um número de WhatsApp de testes para enviar: integrações não oficiais po
 | `GET` | `/api/integrations/evolution/groups` | Grupos do WhatsApp conectado (`id`, `subject`, `size`, `announce`); `409` se não estiver conectado |
 | `POST` | `/api/integrations/evolution/logout` | Desconecta o WhatsApp |
 | `POST` | `/api/integrations/evolution/test` | Envia mensagem de teste aos números de teste e grupos |
+| `GET` | `/api/integrations/evolution/webhook` | Webhook configurado na instância: `enabled`, `url`, `events` e se há header `Authorization` (o token não é devolvido) |
+| `POST` | `/api/integrations/evolution/webhook` | Ativa o recebimento: aponta o webhook para `webhookUrl` com `Authorization: Bearer INGEST_TOKEN` e os eventos `MESSAGES_UPSERT` e `MESSAGES_EDITED` |
+| `POST` | `/api/ingest/evolution/webhook` | Chamado pelo Evolution, não pelo painel. Exige o `INGEST_TOKEN` |
 
 ## Verificado em 30/10/2026
 
@@ -80,6 +83,28 @@ Use grupos criados para os testes: mensagens automáticas em grupos grandes aume
 
 A validação dos identificadores tem teste unitário (`IntegrationSettingsTest`). A busca e o envio para grupos reais não foram testados, porque exigem um WhatsApp pareado.
 
+## Recebimento de mensagens
+
+Etapa 2 do [plano do Fluxo 1](PLANO_FLUXO_PAGAMENTO.md). O Evolution manda cada mensagem ao `purchases-api`, que converte o evento para o formato comum de `/api/ingest/messages` e grava só as conversas autorizadas em `/api/integrations/ingest-chats`.
+
+Para ativar:
+
+1. Defina `INGEST_TOKEN` no `.env` (`openssl rand -hex 32`) e reinicie o `purchases-api`.
+2. Confira o campo **Endereço do webhook** na tela Integrações. No Compose, o padrão `http://purchases-api:8080/api/ingest/evolution/webhook` serve. Com o Spring Boot fora do Docker, use `http://host.docker.internal:8080/api/ingest/evolution/webhook`, `API_LISTEN_HOST=0.0.0.0` e recrie o contêiner do Evolution para ele receber o `extra_hosts` do `compose.evolution.yaml`.
+3. Autorize as conversas (`POST /api/integrations/ingest-chats` com `connector: "evolution"` e o `chatId` do grupo, `120363...@g.us`).
+4. Chame `POST /api/integrations/evolution/webhook`. Ainda não há botão na tela.
+
+O que o adaptador (`EvolutionWebhook`) faz, conferido no código do Evolution 2.3.7:
+
+- `messages.upsert` vira mensagem nova. O remetente é o telefone (`participantAlt`) quando o WhatsApp manda um identificador `@lid`. Mensagens enviadas pelo próprio número entram com a conta como remetente, porque a etapa 5 precisa delas.
+- Edição e exclusão chegam só como `messages.edited`, com o `protocolMessage` da mensagem original: tipo `14` vira `EDIT`, tipo `0` (`REVOKE`) vira `DELETE`, ambos com o ID da mensagem original.
+- Reações, atualizações de leitura, status (`status@broadcast`) e demais eventos são respondidos com `200` e descartados.
+- O JSON bruto é gravado sem `apikey` e sem mídia em base64.
+
+Os anexos ficam `PENDING` e o `MediaDownloader` os baixa a cada 20 s por `POST /chat/getBase64FromMediaMessage`, mandando a mensagem completa guardada no JSON bruto (assim o Evolution não precisa do próprio banco). O arquivo vai para `MEDIA_DIR` (`/data/media` no volume do SQLite) em `AAAA/MM/<id>.<ext>`, com `sha256` e tamanho calculados do arquivo. Se o `sha256` difere do anunciado pelo WhatsApp, ou o arquivo passa de `MEDIA_MAX_BYTES` (50 MB), o anexo fica `FAILED` sem arquivo. Falha do conector é tentada de novo em 1, 5, 30 e 120 minutos; depois da quinta fica `FAILED` com o motivo, até um operador chamar `POST /api/messages/attachments/{id}/retry`. O arquivo baixado sai em `GET /api/messages/attachments/{id}/file`, sempre como download.
+
+Verificado em 02/12/2026 com o JAR e um SQLite temporário: `401` sem token, `201` na primeira entrega, `200` com o mesmo `id` na reentrega, conversa não autorizada e evento de conexão descartados, `apikey` fora do banco, webhook aceito pelo Evolution 2.3.7 local com header e eventos, e download recusado pelo Evolution (mensagem inventada) registrado como `PENDING` com nova tentativa em 1 minuto. **Não foi testado com um WhatsApp pareado**: a recepção real, a edição, a exclusão e o download de mídia verdadeira dependem disso.
+
 ## Próximas fases (fora do escopo)
 
-Recebimento de mensagens por webhook, transcrição de áudio e imagem, resumo com IA e envio para destinatários reais (não só números de teste) — ver [OPORTUNIDADES_MELHORIAS.md](OPORTUNIDADES_MELHORIAS.md).
+Transcrição de áudio e imagem, resumo com IA e envio para destinatários reais (não só números de teste) — ver [OPORTUNIDADES_MELHORIAS.md](OPORTUNIDADES_MELHORIAS.md).
